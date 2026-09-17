@@ -14,6 +14,10 @@ request collection, context building (`pr-reviewer context`), the model review
 (`pr-reviewer review`) with JSON and Markdown reports, local Gradle checks (`--run-checks`),
 one GitHub comment (`--publish-comment`) and comments on the lines (`--publish-inline`).
 
+Beyond them: the model reads the repository while it reviews (`EXPLORE_REPOSITORY`), the event
+of a published review is a choice (`--event`), and a second round re-checks an earlier review
+against the commits that followed it (`pr-reviewer recheck`).
+
 ## Requirements
 
 - Docker (Docker Desktop on macOS)
@@ -117,6 +121,8 @@ and secret variables are removed from it after loading.
 | `MAX_DIFF_CHARS` | `120000` | Diff size sent to the model |
 | `MAX_CONTEXT_CHARS` | `180000` | Total context size sent to the model |
 | `VERIFY_FINDINGS` | `true` | Make the model re-check its findings; one more call per review |
+| `EXPLORE_REPOSITORY` | `true` | Let the model read the repository at the head commit with `read`, `grep`, `glob` and `ls` |
+| `REVIEW_EVENT` | `comment` | How a review on the lines is submitted: `comment`, `request-changes`, `approve` or `auto` |
 | `RETRY_ATTEMPTS` | `3` | Attempts for calls that hit a rate limit or a network error |
 | `RETRY_DELAY_SECONDS` | `5` | Pause between those attempts |
 | `RUN_LOCAL_CHECKS` | `false` | Run Gradle checks without `--run-checks` |
@@ -307,6 +313,25 @@ With `--publish` (and a confirmation) the round is carried back to GitHub:
   with what was closed and with the findings the new commits introduced.
 - `--event auto` fits this round: it requests changes while a blocker or a high finding is open,
   comments while something smaller is, and leaves approving to a person.
+
+### What the model may read
+
+With `EXPLORE_REPOSITORY=true` (the default) the model reviews with the repository in front of it,
+not only the prompt: the head commit is checked out into a throwaway worktree, and the agent gets
+the read-only tools `read`, `grep`, `glob` and `ls` over it.
+
+- This is what finds the defects that need a walk outside the diff: the caller of a changed method,
+  the query that stops selecting a new status, the test that asserts the opposite.
+- Writing, editing, running commands and the network stay denied, by an allowed list and a denied
+  list at once. The reviewed code is untrusted input, and it is read in a temporary worktree, never
+  in the checkout the tool was started from, which is mounted read-only anyway.
+- The prompt says the repository is the source of truth when it disagrees with the files quoted in
+  it, and that a finding that could not be confirmed this way does not belong in the review.
+- It is not free: every tool call resends the conversation, so the input grows by roughly an
+  order of magnitude and a review takes longer (on one 11-file pull request: 504 s and 1.18M
+  input tokens against 324 s and 130K).
+- `EXPLORE_REPOSITORY=false` restores the earlier behaviour: no tools at all, an empty workspace,
+  one question and one answer.
 
 ### How the review is checked
 

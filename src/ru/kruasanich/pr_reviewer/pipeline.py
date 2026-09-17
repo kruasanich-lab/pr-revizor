@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -152,9 +153,13 @@ class ReviewPipeline:
     def review(self, prepared: PreparedReview, client: LlmClient) -> ReviewOutcome:
         if prepared.context is None:
             raise ReviewError("The diff is empty; there is nothing to review", ())
-        self.notify(f"Reviewing {prepared.target} with {client.label}; this can take several minutes...")
+        self.notify(
+            f"Reviewing {prepared.target} with {client.label}{self._exploring(prepared.loaded)}; "
+            "this can take several minutes..."
+        )
         try:
-            model_review = request_review(client, prepared.context.prompt, self.settings.verify_findings)
+            with self._workspace(prepared.target, prepared.loaded) as workspace:
+                model_review = request_review(client, prepared.context.prompt, self.settings.verify_findings, workspace)
         except ReviewError as error:
             (raw,) = self._save(prepared.target, {"raw-response.txt": _answers(error.replies)})
             raise ReviewError(f"{error}. The answers are saved to {raw}", error.replies) from None
@@ -185,10 +190,13 @@ class ReviewPipeline:
             )
         collected = collect_files(self.loader.git_cache, target, loaded)
         context = build_follow_up_context(loaded, collected, self._skills(), previous, new_commits, self.settings)
-        self.notify(f"Re-checking {len(previous.findings)} findings of {target} with {client.label}...")
+        self.notify(
+            f"Re-checking {len(previous.findings)} findings of {target} with {client.label}{self._exploring(loaded)}..."
+        )
         saved = self._save(target, {"follow-up-context.txt": context.prompt})
         try:
-            model_follow_up = request_follow_up(client, context.prompt)
+            with self._workspace(target, loaded) as workspace:
+                model_follow_up = request_follow_up(client, context.prompt, workspace)
         except ReviewError as error:
             (raw,) = self._save(target, {"follow-up-response.txt": _answers(error.replies)})
             raise ReviewError(f"{error}. The answers are saved to {raw}", error.replies) from None
@@ -296,6 +304,20 @@ class ReviewPipeline:
             comments.append(InlineComment(anchor.path, anchor.line, body, anchor.start_line))
             posted.append(finding)
         return _PreparedComments(comments, tuple(posted), tuple(skipped), tuple(unanchored))
+
+    @contextmanager
+    def _workspace(self, target: PullRequestTarget, loaded: LoadedPullRequest) -> Iterator[Path | None]:
+        """A worktree of the head commit for the model to read, or nothing when it may not."""
+        if not self.settings.explore_repository:
+            yield None
+            return
+        with self.loader.git_cache.worktree(target, loaded.info.base_sha, loaded.info.head_sha) as directory:
+            yield directory
+
+    def _exploring(self, loaded: LoadedPullRequest) -> str:
+        if not self.settings.explore_repository:
+            return ""
+        return f", reading the repository at {loaded.info.head_sha[:12]}"
 
     def _skills(self) -> tuple[Skill, ...]:
         if self.settings.skills_dir is None:

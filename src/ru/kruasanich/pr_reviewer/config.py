@@ -58,6 +58,8 @@ class Settings(BaseModel):
     run_local_checks: bool = Field(default=False, alias="RUN_LOCAL_CHECKS")
     verify_findings: bool = Field(default=True, alias="VERIFY_FINDINGS")
     """Ask the model to re-check its own findings before they are reported."""
+    explore_repository: bool = Field(default=True, alias="EXPLORE_REPOSITORY")
+    """Let the model read the repository at the head commit with read-only tools."""
     check_tasks: tuple[str, ...] = Field(default=("check", "detekt", "ktlintCheck"), alias="CHECK_TASKS", min_length=1)
     check_timeout_seconds: float = Field(default=1800, gt=0, alias="CHECK_TIMEOUT_SECONDS")
     gradle_offline: bool = Field(default=False, alias="GRADLE_OFFLINE")

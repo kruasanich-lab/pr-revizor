@@ -9,6 +9,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from pathlib import Path
 
 from . import prompt_sections as sections
 from .config import Settings
@@ -47,9 +48,10 @@ def parse_follow_up(text: str) -> FollowUpResult:
     return parse_json_answer(text, FollowUpResult)
 
 
-def request_follow_up(client: LlmClient, prompt: str) -> ModelFollowUp:
+def request_follow_up(client: LlmClient, prompt: str, workspace: Path | None = None) -> ModelFollowUp:
+    """With ``workspace`` the model can read the repository at the new head while it judges."""
     replies: list[LlmReply] = []
-    with client.conversation() as conversation:
+    with client.conversation(workspace) as conversation:
         result = ask_json(conversation, prompt, replies, parse_follow_up, retry_on_invalid=True)
     return ModelFollowUp(result, tuple(replies))
 

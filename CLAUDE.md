@@ -25,6 +25,9 @@ bin/pr-reviewer doctor          # from the reviewed repository
 - Context: `file_selection`, `masking`, `prompt_sections` (+ `prompts/`), `context_builder`, `skills`.
 - Checks: `checks` (runs Gradle), `gradle_output` (interprets it).
 - Model: `llm/` (Cursor SDK), `reviewer` (parsing, normalization), `report` (files, Markdown).
+- Publishing: `comments` (one comment, one review with comments on lines), `threads` (review
+  threads through GraphQL: reply, resolve).
+- Second round: `follow_up` (the state of every earlier finding against the new commits).
 
 ## Rules
 

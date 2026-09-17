@@ -1,4 +1,5 @@
 import json
+import tempfile
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
@@ -59,6 +60,7 @@ def isolated_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         "SKILLS",
         "RUN_LOCAL_CHECKS",
         "CHECK_TASKS",
+        "EXPLORE_REPOSITORY",
     ):
         monkeypatch.delenv(name, raising=False)
 
@@ -128,6 +130,11 @@ def stub_loader(monkeypatch: pytest.MonkeyPatch, diff: str, **info_changes: obje
 class StubGitCache:
     delta: ClassVar[str] = ""
     """The diff of the commits pushed after the saved review, used by `recheck`."""
+
+    @contextmanager
+    def worktree(self, target: PullRequestTarget, base_sha: str, head_sha: str) -> Iterator[Path]:
+        with tempfile.TemporaryDirectory(prefix="stub-worktree-") as directory:
+            yield Path(directory)
 
     def read_files(self, target: PullRequestTarget, base_sha: str, head_sha: str, paths: list[str]) -> dict[str, str]:
         return {path: "class A\n" for path in paths if path == "src/A.kt"}
@@ -289,6 +296,8 @@ class FakeLlmClient:
     label = "fake-model"
     answers: ClassVar[list[str]] = []
     prompts: ClassVar[list[str]] = []
+    workspaces: ClassVar[list[Path | None]] = []
+    """The directory the model was allowed to read in each conversation."""
 
     @classmethod
     def from_settings(cls, settings: Settings) -> "FakeLlmClient":
@@ -297,7 +306,8 @@ class FakeLlmClient:
         return cls()
 
     @contextmanager
-    def conversation(self) -> Iterator["FakeLlmClient"]:
+    def conversation(self, workspace: Path | None = None) -> Iterator["FakeLlmClient"]:
+        FakeLlmClient.workspaces.append(workspace)
         yield self
 
     def send(self, message: str) -> LlmReply:
@@ -332,6 +342,7 @@ def fake_llm(monkeypatch: pytest.MonkeyPatch) -> type[FakeLlmClient]:
     monkeypatch.setenv("CURSOR_MODEL", "fake-model")
     FakeLlmClient.answers = []
     FakeLlmClient.prompts = []
+    FakeLlmClient.workspaces = []
     monkeypatch.setattr(cli, "CursorClient", FakeLlmClient)
     return FakeLlmClient
 
@@ -913,6 +924,33 @@ def test_auto_takes_the_event_from_the_verdict(
 
     assert result.exit_code == 0, result.output
     assert stub_publisher.events == [ReviewEvent.REQUEST_CHANGES]
+
+
+def test_the_model_is_given_the_head_worktree_to_read(
+    monkeypatch: pytest.MonkeyPatch, fake_llm: type[FakeLlmClient]
+) -> None:
+    stub_loader(monkeypatch, DIFF)
+    fake_llm.answers = [answer(FINDING)]
+
+    result = runner.invoke(cli.app, ["review", "592", "--repo", "ventrago/dap-pay"])
+
+    assert result.exit_code == 0, result.output
+    assert fake_llm.workspaces[0] is not None
+    assert "reading the repository at bbbbbbbbbbbb" in result.output
+    assert "The working directory is the repository at the head commit" in fake_llm.prompts[0]
+
+
+def test_exploration_can_be_turned_off(monkeypatch: pytest.MonkeyPatch, fake_llm: type[FakeLlmClient]) -> None:
+    monkeypatch.setenv("EXPLORE_REPOSITORY", "false")
+    stub_loader(monkeypatch, DIFF)
+    fake_llm.answers = [answer(FINDING)]
+
+    result = runner.invoke(cli.app, ["review", "592", "--repo", "ventrago/dap-pay"])
+
+    assert result.exit_code == 0, result.output
+    assert fake_llm.workspaces == [None]
+    assert "reading the repository" not in result.output
+    assert "The working directory is the repository" not in fake_llm.prompts[0]
 
 
 def test_a_second_run_does_not_repeat_the_same_line_comments(

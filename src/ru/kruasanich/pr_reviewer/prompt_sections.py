@@ -91,6 +91,11 @@ def output_requirements(review_language: str, min_confidence: float) -> str:
     )
 
 
+def exploration() -> str:
+    """Only when the model is given the head worktree to read."""
+    return resource("prompts/exploration.md")
+
+
 def follow_up_instructions() -> str:
     return resource("prompts/follow-up.md")
 

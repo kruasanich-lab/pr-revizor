@@ -1,7 +1,10 @@
 """LLM access through the Cursor SDK.
 
-The agent gets no tools (``tools=[]``), so the model can only answer with text: it cannot read
-files or run commands. The SDK bridge runs in an empty temporary workspace.
+Without a workspace the agent gets no tools (``tools=[]``), so the model can only answer with
+text, and the bridge runs in an empty temporary directory. With one, the model may read that
+directory through ``read``, ``grep``, ``glob`` and ``ls``: it is a throwaway worktree of the head
+commit. Writing, editing and running commands stay denied in both cases, because the reviewed
+code is untrusted input.
 """
 
 from __future__ import annotations
@@ -11,6 +14,7 @@ import threading
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
+from pathlib import Path
 
 from cursor_sdk import (
     Agent,
@@ -31,6 +35,12 @@ from ..config import ConfigError, Settings
 from ..cursor_api import format_params
 from ..retry import with_retries
 from .base import LlmError, LlmReply
+
+READ_ONLY_TOOLS = ("read", "grep", "glob", "ls")
+"""Built-in tools that only look at the workspace."""
+
+DENIED_TOOLS = ("edit", "delete", "piBash", "piEdit", "piWrite", "computerUse", "fetch", "mcp")
+"""Denied explicitly as well: a deny wins over the allowed list, whatever a name comes to mean."""
 
 
 @dataclass(frozen=True)
@@ -68,29 +78,37 @@ class CursorClient:
         )
 
     @contextmanager
-    def conversation(self) -> Iterator[_CursorConversation]:
+    def conversation(self, workspace: Path | None = None) -> Iterator[_CursorConversation]:
+        """Without ``workspace`` the model gets no tools at all; with one, it may read that tree."""
         try:
-            with (
-                tempfile.TemporaryDirectory(prefix="pr-reviewer-") as workspace,
-                Bridge.launch(workspace=workspace) as bridge,
-                Client(
-                    bridge.endpoint, unary_timeout=self.request_timeout_seconds, stream_timeout=self.timeout_seconds
-                ) as client,
-            ):
-                agent = client.create_agent(
-                    AgentOptions(
-                        model=self._selection(),
-                        api_key=self.api_key,
-                        tools=[],
-                        local=LocalAgentOptions(cwd=workspace),
-                    )
-                )
-                with agent:
-                    yield _CursorConversation(
-                        agent, self.timeout_seconds, self.api_key, self.retry_attempts, self.retry_delay_seconds
-                    )
+            with tempfile.TemporaryDirectory(prefix="pr-reviewer-") as empty:
+                directory = str(workspace) if workspace is not None else empty
+                with (
+                    Bridge.launch(workspace=directory) as bridge,
+                    Client(
+                        bridge.endpoint,
+                        unary_timeout=self.request_timeout_seconds,
+                        stream_timeout=self.timeout_seconds,
+                    ) as client,
+                ):
+                    yield from self._agent(client, directory, workspace is not None)
         except CursorAgentError as error:
             raise _translate(error, self.api_key) from None
+
+    def _agent(self, client: Client, directory: str, explore: bool) -> Iterator[_CursorConversation]:
+        agent = client.create_agent(
+            AgentOptions(
+                model=self._selection(),
+                api_key=self.api_key,
+                tools=list(READ_ONLY_TOOLS) if explore else [],
+                disallowed_tools=list(DENIED_TOOLS),
+                local=LocalAgentOptions(cwd=directory),
+            )
+        )
+        with agent:
+            yield _CursorConversation(
+                agent, self.timeout_seconds, self.api_key, self.retry_attempts, self.retry_delay_seconds
+            )
 
 
 @dataclass

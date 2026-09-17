@@ -7,6 +7,7 @@ import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from pathlib import Path
 
 from pydantic import TypeAdapter, ValidationError
 
@@ -63,10 +64,18 @@ class ModelReview:
     """Findings the model dropped when it re-checked them."""
 
 
-def request_review(client: LlmClient, prompt: str, verify: bool = False) -> ModelReview:
-    """Ask for the review and, when ``verify`` is set, make the model defend its findings once."""
+def request_review(
+    client: LlmClient,
+    prompt: str,
+    verify: bool = False,
+    workspace: Path | None = None,
+) -> ModelReview:
+    """Ask for the review and, when ``verify`` is set, make the model defend its findings once.
+
+    With ``workspace`` the model can read the repository at the head commit while it answers.
+    """
     replies: list[LlmReply] = []
-    with client.conversation() as conversation:
+    with client.conversation(workspace) as conversation:
         result = _ask(conversation, prompt, replies, retry_on_invalid=True)
         if not verify or not result.findings:
             return ModelReview(result, tuple(replies))

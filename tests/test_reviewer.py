@@ -1,6 +1,7 @@
 import json
 from collections.abc import Iterator
 from contextlib import contextmanager
+from pathlib import Path
 
 import pytest
 
@@ -55,9 +56,11 @@ class ScriptedClient:
     def __init__(self, answers: list[str]) -> None:
         self.answers = answers
         self.messages: list[str] = []
+        self.workspace: Path | None = None
 
     @contextmanager
-    def conversation(self) -> Iterator["ScriptedClient"]:
+    def conversation(self, workspace: Path | None = None) -> Iterator["ScriptedClient"]:
+        self.workspace = workspace
         yield self
 
     def send(self, message: str) -> LlmReply:

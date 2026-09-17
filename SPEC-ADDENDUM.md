@@ -13,7 +13,8 @@ document wins. Stage numbers refer to section 20 of the specification.
   returned for the key.
 - Isolation of the review run (Stage 4):
   - the agent is created with `tools=[]`, so it can only answer with text: no file access,
-    no shell;
+    no shell. Reading the repository was added later behind `EXPLORE_REPOSITORY` (A17), with
+    read-only tools over a throwaway worktree; writing and shell stay denied either way;
   - the bridge runs in an empty temporary workspace, and no project or user settings are loaded
     (`setting_sources` to be verified against the SDK in Stage 4);
   - secrets are never placed into `os.environ`, because the bridge inherits the process
@@ -282,7 +283,21 @@ Beyond the specification: a review that cannot be re-checked leaves the whole se
   (the workflow), and focused modules below it. Prompt wording lives in `prompts/` resources.
 - Expected failures derive from `ReviewerError`; the CLI maps them to exit codes in one place.
 
-## A17. Deferred beyond the MVP
+## A17. Reading the repository
+
+- `EXPLORE_REPOSITORY` (default on) gives the agent the built-in tools `read`, `grep`, `glob` and
+  `ls` over a worktree of the head commit, created by the same `GitCache.worktree` the Gradle
+  checks use and removed afterwards.
+- The allowed list is passed as `tools`, and writing, editing, shell and network tools are named in
+  `disallowed_tools` as well: a deny wins, whatever a tool name comes to mean in a later SDK.
+  Cursor validates the names and lists the valid ones on an unknown name.
+- Without the setting the agent keeps `tools=[]` and an empty temporary workspace, as before.
+- Motivation: on `ventrago/DAP-Server#7709` two of the three defects needed files the diff does not
+  contain, and a run without tools could not reach them.
+- The price is the conversation: every tool call resends it. Measured on `ventrago/fns-service#328`
+  with grok-4.6: 504 s and 1,175,125 input tokens against 324 s and 130,101 without tools. The
+  output is of the same size; it is the input that multiplies.
+
+## A18. Deferred beyond the MVP
 
 - A verification pass over findings, following the "verify before you claim" rule of `pr-review`.
-- Letting the agent explore the head worktree with read-only tools (`read`, `grep`, `glob`, `ls`).

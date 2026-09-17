@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Protocol
 
 from ..errors import ReviewerError
@@ -35,4 +36,6 @@ class LlmClient(Protocol):
         """The model and its parameters, for reports."""
         ...
 
-    def conversation(self) -> AbstractContextManager[Conversation]: ...
+    def conversation(self, workspace: Path | None = None) -> AbstractContextManager[Conversation]:
+        """A conversation. With ``workspace``, the model may read that directory with its tools."""
+        ...
