@@ -1,0 +1,278 @@
+"""Command line interface: parses options, runs the pipeline and maps expected failures to exit codes."""
+
+from __future__ import annotations
+
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Annotated
+
+import typer
+
+from . import console
+from .config import ConfigError, Settings, load_settings, remove_secrets_from_environment
+from .diff import FileDiff
+from .doctor import Doctor, Status
+from .errors import ReviewerError
+from .llm.cursor_client import CursorClient
+from .models import ReviewReport
+from .pipeline import ReviewPipeline
+from .pull_requests import PullRequestLoader
+from .report import render_comment
+from .targets import PullRequestTarget
+
+app = typer.Typer(
+    help="Review GitHub pull requests in Kotlin and Spring Boot repositories with an LLM.",
+    no_args_is_help=True,
+    add_completion=False,
+)
+
+_FAILURE = 1
+_CONFIGURATION_FAILURE = 2
+
+PullRequestArgument = Annotated[str, typer.Argument(help="Pull request number or URL.", show_default=False)]
+RepoOption = Annotated[str | None, typer.Option("--repo", help="Repository as owner/name.", show_default=False)]
+SkillsDirOption = Annotated[
+    Path | None,
+    typer.Option("--skills-dir", help="Directory with review skills (<name>/SKILL.md). Overrides SKILLS_DIR."),
+]
+SkillOption = Annotated[
+    list[str] | None,
+    typer.Option("--skill", help="Skill to use; repeat for several. Overrides SKILLS. Default: every skill."),
+]
+MaxDiffCharsOption = Annotated[
+    int | None, typer.Option("--max-diff-chars", min=1, help="Diff size sent to the model. Overrides MAX_DIFF_CHARS.")
+]
+MaxContextCharsOption = Annotated[
+    int | None,
+    typer.Option("--max-context-chars", min=1, help="Context size sent to the model. Overrides MAX_CONTEXT_CHARS."),
+]
+ModelOption = Annotated[str | None, typer.Option("--model", help="Cursor model id. Overrides CURSOR_MODEL.")]
+ModelParamOption = Annotated[
+    list[str] | None,
+    typer.Option("--model-param", help="Model parameter name=value; repeatable. Overrides CURSOR_MODEL_PARAMS."),
+]
+RunChecksOption = Annotated[
+    bool, typer.Option("--run-checks", help="Run local Gradle checks at the head commit. Overrides RUN_LOCAL_CHECKS.")
+]
+CheckTaskOption = Annotated[
+    list[str] | None, typer.Option("--check-task", help="Gradle task to run; repeatable. Overrides CHECK_TASKS.")
+]
+YesOption = Annotated[
+    bool, typer.Option("--yes", help="Answer yes to confirmations: fork build scripts, publishing the comment.")
+]
+NoVerifyOption = Annotated[
+    bool,
+    typer.Option("--no-verify", help="Skip the re-check of the findings by the model. Overrides VERIFY_FINDINGS."),
+]
+PublishCommentOption = Annotated[
+    bool,
+    typer.Option("--publish-comment", help="Publish the review as one GitHub comment after a confirmation."),
+]
+InlineOption = Annotated[
+    bool, typer.Option("--inline", help="Publish the findings as comments on the lines instead of one comment.")
+]
+PublishInlineOption = Annotated[
+    bool,
+    typer.Option("--publish-inline", help="Publish the findings as comments on the lines, after a confirmation."),
+]
+EnvFileOption = Annotated[
+    Path | None,
+    typer.Option(
+        "--env-file", help="Path to the .env file. Defaults to $PR_REVIEWER_ENV_FILE, then ~/.pr-reviewer/.env."
+    ),
+]
+
+
+@app.callback()
+def main(ctx: typer.Context, env_file: EnvFileOption = None) -> None:
+    ctx.obj = env_file
+
+
+@app.command()
+def doctor(
+    ctx: typer.Context,
+    skills_dir: SkillsDirOption = None,
+    skill: SkillOption = None,
+    model: ModelOption = None,
+    model_param: ModelParamOption = None,
+    run_checks: RunChecksOption = False,
+) -> None:
+    """Check the local environment and configuration."""
+    with _expected_failures():
+        settings = _settings(
+            ctx,
+            SKILLS_DIR=skills_dir,
+            SKILLS=skill,
+            CURSOR_MODEL=model,
+            CURSOR_MODEL_PARAMS=model_param,
+            RUN_LOCAL_CHECKS=True if run_checks else None,
+        )
+    results = Doctor(settings).run_checks()
+    console.print_doctor(results)
+    if any(result.status is Status.FAIL for result in results):
+        raise typer.Exit(code=_FAILURE)
+
+
+@app.command()
+def context(
+    ctx: typer.Context,
+    pull_request: PullRequestArgument,
+    repo: RepoOption = None,
+    skills_dir: SkillsDirOption = None,
+    skill: SkillOption = None,
+    max_diff_chars: MaxDiffCharsOption = None,
+    max_context_chars: MaxContextCharsOption = None,
+    run_checks: RunChecksOption = False,
+    check_task: CheckTaskOption = None,
+    yes: YesOption = False,
+) -> None:
+    """Build the review context without calling the LLM."""
+    with _expected_failures():
+        settings = _settings(
+            ctx, **_context_overrides(skills_dir, skill, max_diff_chars, max_context_chars, run_checks, check_task)
+        )
+        pipeline = _pipeline(settings, yes)
+        prepared = pipeline.prepare(pipeline.resolve(pull_request, repo))
+        console.print_preparation(prepared, settings)
+
+
+@app.command()
+def review(
+    ctx: typer.Context,
+    pull_request: PullRequestArgument,
+    repo: RepoOption = None,
+    skills_dir: SkillsDirOption = None,
+    skill: SkillOption = None,
+    max_diff_chars: MaxDiffCharsOption = None,
+    max_context_chars: MaxContextCharsOption = None,
+    run_checks: RunChecksOption = False,
+    check_task: CheckTaskOption = None,
+    yes: YesOption = False,
+    model: ModelOption = None,
+    model_param: ModelParamOption = None,
+    publish_comment: PublishCommentOption = False,
+    publish_inline: PublishInlineOption = False,
+    no_verify: NoVerifyOption = False,
+) -> None:
+    """Review a pull request with the LLM and save the reports. Publishing needs --publish-comment."""
+    with _expected_failures():
+        settings = _settings(
+            ctx,
+            **_context_overrides(skills_dir, skill, max_diff_chars, max_context_chars, run_checks, check_task),
+            CURSOR_MODEL=model,
+            CURSOR_MODEL_PARAMS=model_param,
+            VERIFY_FINDINGS=False if no_verify else None,
+        )
+        client = CursorClient.from_settings(settings)
+        pipeline = _pipeline(settings, yes)
+        prepared = pipeline.prepare(pipeline.resolve(pull_request, repo))
+        console.print_preparation(prepared, settings)
+        if prepared.context is None:
+            console.notify("Nothing to review: the diff is empty.")
+            return
+        outcome = pipeline.review(prepared, client)
+        console.print_review(outcome)
+        if publish_comment:
+            _publish(pipeline, prepared.target, outcome.report, assume_yes=yes, language=settings.review_language)
+        if publish_inline:
+            _publish_inline(pipeline, prepared.target, outcome.report, list(prepared.loaded.files), assume_yes=yes)
+
+
+@app.command()
+def publish(
+    ctx: typer.Context,
+    pull_request: PullRequestArgument,
+    repo: RepoOption = None,
+    yes: YesOption = False,
+    inline: InlineOption = False,
+) -> None:
+    """Publish the review saved by an earlier run, without asking the model again."""
+    with _expected_failures():
+        settings = _settings(ctx)
+        pipeline = _pipeline(settings, yes)
+        target = pipeline.resolve(pull_request, repo)
+        report = pipeline.saved_report(target)
+        if inline:
+            _publish_inline(pipeline, target, report, pipeline.saved_diff(target), assume_yes=yes)
+            return
+        _publish(pipeline, target, report, assume_yes=yes, language=settings.review_language)
+
+
+def _publish(
+    pipeline: ReviewPipeline,
+    target: PullRequestTarget,
+    report: ReviewReport,
+    assume_yes: bool,
+    language: str,
+) -> None:
+    body = render_comment(report, target, language)
+    console.print_comment(body)
+    if not console.confirmation(assume_yes)(f"Publish this comment to {target}?"):
+        console.notify("Nothing was published.")
+        return
+    published = pipeline.publish_comment(target, body)
+    console.notify(f"{'Updated' if published.updated else 'Published'}: {published.url}")
+
+
+def _publish_inline(
+    pipeline: ReviewPipeline,
+    target: PullRequestTarget,
+    report: ReviewReport,
+    files: Sequence[FileDiff],
+    assume_yes: bool,
+) -> None:
+    if not report.findings:
+        console.notify("There are no findings to publish on lines.")
+        return
+    question = f"Publish {len(report.findings)} findings as comments on the lines of {target}?"
+    if not console.confirmation(assume_yes)(question):
+        console.notify("Nothing was published.")
+        return
+    console.print_inline(pipeline.publish_inline(target, report, files))
+
+
+def _context_overrides(
+    skills_dir: Path | None,
+    skills: list[str] | None,
+    max_diff_chars: int | None,
+    max_context_chars: int | None,
+    run_checks: bool,
+    check_tasks: list[str] | None,
+) -> dict[str, object]:
+    return {
+        "SKILLS_DIR": skills_dir,
+        "SKILLS": skills,
+        "MAX_DIFF_CHARS": max_diff_chars,
+        "MAX_CONTEXT_CHARS": max_context_chars,
+        # An absent flag must not override RUN_LOCAL_CHECKS=true from the environment.
+        "RUN_LOCAL_CHECKS": True if run_checks else None,
+        "CHECK_TASKS": check_tasks,
+    }
+
+
+def _pipeline(settings: Settings, assume_yes: bool) -> ReviewPipeline:
+    return ReviewPipeline(
+        settings=settings,
+        loader=PullRequestLoader.create(settings),
+        confirm=console.confirmation(assume_yes),
+        notify=console.notify,
+    )
+
+
+def _settings(ctx: typer.Context, **overrides: object) -> Settings:
+    settings = load_settings(env_file=ctx.obj, overrides=overrides)
+    remove_secrets_from_environment()
+    return settings
+
+
+@contextmanager
+def _expected_failures() -> Iterator[None]:
+    try:
+        yield
+    except ConfigError as failure:
+        console.error(f"Configuration error: {failure}")
+        raise typer.Exit(code=_CONFIGURATION_FAILURE) from None
+    except ReviewerError as failure:
+        console.error(str(failure))
+        raise typer.Exit(code=_FAILURE) from None

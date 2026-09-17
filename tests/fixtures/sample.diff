@@ -1,0 +1,74 @@
+diff --git a/docs/logo.png b/docs/logo.png
+index 71b06a2..3b7f779 100644
+Binary files a/docs/logo.png and b/docs/logo.png differ
+diff --git a/docs/new.bin b/docs/new.bin
+new file mode 100644
+index 0000000..8352675
+Binary files /dev/null and b/docs/new.bin differ
+diff --git a/docs/removed.md b/docs/removed.md
+deleted file mode 100644
+index 2c3f0b3..0000000
+--- a/docs/removed.md
++++ /dev/null
+@@ -1 +0,0 @@
+-removed
+diff --git a/docs/with space.md b/docs/with space.md
+index ce01362..3b18e51 100644
+--- a/docs/with space.md	
++++ b/docs/with space.md	
+@@ -1 +1 @@
+-hello
++hello world
+diff --git "a/docs/\320\267\320\260\320\274\320\265\321\202\320\272\320\270.md" "b/docs/\320\267\320\260\320\274\320\265\321\202\320\272\320\270.md"
+new file mode 100644
+index 0000000..d0f56e1
+--- /dev/null
++++ "b/docs/\320\267\320\260\320\274\320\265\321\202\320\272\320\270.md"
+@@ -0,0 +1 @@
++привет
+diff --git a/empty.txt b/empty.txt
+new file mode 100644
+index 0000000..e69de29
+diff --git a/run.sh b/run.sh
+old mode 100644
+new mode 100755
+diff --git a/src/main/kotlin/app/Keep.kt b/src/main/kotlin/app/Keep.kt
+index 0123a55..7a0d166 100644
+--- a/src/main/kotlin/app/Keep.kt
++++ b/src/main/kotlin/app/Keep.kt
+@@ -1,5 +1,6 @@
+ package app
+ 
+ class Keep {
+-    fun a() = 1
++    fun a() = 2
++    fun b() = 3
+ }
+diff --git a/src/main/kotlin/app/Old.kt b/src/main/kotlin/app/Renamed.kt
+similarity index 61%
+rename from src/main/kotlin/app/Old.kt
+rename to src/main/kotlin/app/Renamed.kt
+index fdc5c44..763ce12 100644
+--- a/src/main/kotlin/app/Old.kt
++++ b/src/main/kotlin/app/Renamed.kt
+@@ -1,7 +1,7 @@
+ package app
+ 
+-class Old {
++class Renamed {
+     fun value(): Int = 42
+-    fun other(): Int = 7
++    fun other(): Int = 8
+     fun third(): Int = 3
+ }
+diff --git a/src/main/kotlin/app/Moved.kt b/src/main/kotlin/app/pkg/Moved.kt
+similarity index 100%
+rename from src/main/kotlin/app/Moved.kt
+rename to src/main/kotlin/app/pkg/Moved.kt
+diff --git a/src/main/resources/V1__init.sql b/src/main/resources/V1__init.sql
+new file mode 100644
+index 0000000..486d81c
+--- /dev/null
++++ b/src/main/resources/V1__init.sql
+@@ -0,0 +1 @@
++CREATE TABLE t (id BIGINT);

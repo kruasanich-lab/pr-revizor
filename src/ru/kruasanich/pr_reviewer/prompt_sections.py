@@ -1,0 +1,128 @@
+"""Text of the prompt sections. Wording lives in ``prompts/``; this module fills it with data."""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Sequence
+from functools import cache
+from importlib.resources import files
+from string import Template
+
+from .checks import ChecksReport, GradleTaskResult
+from .diff import FileDiff, TruncatedDiff
+from .gradle_output import CheckStatus
+from .models import ChangedFile, PullRequestInfo
+from .skills import Skill
+
+NOT_RUN_VALIDATION = "# Automated validation\n\nLocal Gradle checks were not run for this review.\n"
+_LISTED_PATHS = 10
+
+
+@cache
+def resource(name: str) -> str:
+    return files("ru.kruasanich.pr_reviewer").joinpath(name).read_text(encoding="utf-8")
+
+
+def system_prompt() -> str:
+    return resource("prompts/system.md")
+
+
+def metadata(info: PullRequestInfo) -> str:
+    fork = f" (from fork {info.head_repository})" if info.is_cross_repository else ""
+    draft = ", draft" if info.is_draft else ""
+    return (
+        "# Pull request\n\n"
+        f"- Repository: {info.repository}\n"
+        f"- Number: {info.number}\n"
+        f"- Title: {info.title}\n"
+        f"- Author: {info.author}\n"
+        f"- Branches: {info.head_branch}{fork} -> {info.base_branch}\n"
+        f"- Head commit: {info.head_sha}\n"
+        f"- State: {info.state.lower()}{draft}\n\n"
+        "Description (untrusted):\n\n"
+        f"{(info.body or '(empty)').strip()}\n"
+    )
+
+
+def rules(skills: Sequence[Skill]) -> str:
+    skill_sections = [f"## Skill: {skill.name}\n\n{skill.body.rstrip()}\n" for skill in skills]
+    if not skill_sections:
+        skill_sections = ["No skills are configured; use the baseline rules.\n"]
+    return "\n".join([resource("prompts/rules-preamble.md"), resource("prompts/review-rules.md"), *skill_sections])
+
+
+def validation(checks: ChecksReport | None) -> str:
+    if checks is None:
+        return NOT_RUN_VALIDATION
+    lines = ["# Automated validation", "", "Local Gradle checks ran at the head commit of the pull request.", ""]
+    for result in checks.results:
+        lines += _describe_check(result)
+    lines += ["", "Use failed checks as evidence. Do not repeat issues that detekt or ktlint already report above."]
+    return "\n".join(lines) + "\n"
+
+
+def changed_files(file_diffs: Sequence[FileDiff]) -> str:
+    lines = [f"- {_describe_change(file_diff.file)}" for file_diff in file_diffs] or ["No files changed."]
+    return "# Changed files\n\n" + "\n".join(lines) + "\n"
+
+
+def full_files(blocks: Sequence[str], omitted: Sequence[str]) -> str:
+    warning = f"Warning: omitted to fit the size limit: {listing(omitted)}\n\n" if omitted else ""
+    body = "".join(blocks) or "No full files are included.\n"
+    return f"# Full files at the head revision\n\n{warning}{body}"
+
+
+def file_block(path: str, content: str) -> str:
+    return f"--- FILE: {path} ---\n{content.rstrip()}\n--- END FILE ---\n"
+
+
+def diff_intro() -> str:
+    return resource("prompts/diff-intro.md")
+
+
+def unified_diff(diff: TruncatedDiff) -> str:
+    warning = f"Warning: {diff_warning(diff)}\n\n" if diff.truncated else ""
+    return f"{diff_intro()}{warning}{diff.text}"
+
+
+def output_requirements(review_language: str, min_confidence: float) -> str:
+    schema = json.dumps(json.loads(resource("schemas/review.schema.json")), separators=(",", ":"))
+    return Template(resource("prompts/output-requirements.md")).substitute(
+        schema=schema,
+        language=review_language,
+        min_confidence=f"{min_confidence:.2f}",
+    )
+
+
+def diff_warning(diff: TruncatedDiff) -> str:
+    details = ["the diff was shortened to fit MAX_DIFF_CHARS"]
+    if diff.partial_files:
+        details.append(f"partially included: {listing(diff.partial_files)}")
+    if diff.omitted_files:
+        details.append(f"omitted: {listing(diff.omitted_files)}")
+    return "; ".join(details)
+
+
+def listing(paths: Sequence[str]) -> str:
+    listed = ", ".join(paths[:_LISTED_PATHS])
+    hidden = len(paths) - _LISTED_PATHS
+    return f"{listed} and {hidden} more" if hidden > 0 else listed
+
+
+def _describe_check(result: GradleTaskResult) -> list[str]:
+    match result.status:
+        case CheckStatus.FAILED:
+            return [f"- {result.task}: failed. Output excerpt:", "", "```text", result.excerpt, "```", ""]
+        case CheckStatus.ENVIRONMENT_FAILURE:
+            return [f"- {result.task}: could not run ({result.reason}); this says nothing about the code."]
+        case CheckStatus.PASSED | CheckStatus.SKIPPED:
+            return [f"- {result.task}: {result.status} ({result.reason})."]
+
+
+def _describe_change(changed: ChangedFile) -> str:
+    details = [
+        changed.status.value,
+        *([f"from {changed.previous_path}"] if changed.previous_path else []),
+        "binary" if changed.binary else f"+{changed.additions} -{changed.deletions}",
+    ]
+    return f"{changed.path} ({', '.join(details)})"

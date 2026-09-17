@@ -1,0 +1,222 @@
+"""The review workflow: collect the pull request, run checks, build the context, ask the model, save reports."""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+
+from .anchors import anchor_of
+from .checks import ChecksReport, GradleChecks
+from .comments import CommentPublisher, InlineComment, PublishedComment, PublishedReview
+from .config import Settings
+from .context_builder import ReviewContext, build_context
+from .diff import FileDiff
+from .file_selection import collect_files
+from .llm import LlmClient, LlmReply
+from .models import DiffSource, Finding, ReviewReport
+from .process import run_command
+from .pull_requests import LoadedPullRequest, PullRequestLoader
+from .report import (
+    DEFAULT_LANGUAGE,
+    checks_summary,
+    labels,
+    load_diff,
+    load_report,
+    render_inline_comment,
+    render_markdown,
+    render_review_body,
+    report_directory,
+    write_report_file,
+)
+from .reviewer import ReviewError, build_report, request_review
+from .skills import Skill, load_skills
+from .targets import PullRequestTarget, resolve_target
+
+type Confirm = Callable[[str], bool]
+type Notify = Callable[[str], None]
+
+
+@dataclass(frozen=True)
+class PreparedReview:
+    target: PullRequestTarget
+    loaded: LoadedPullRequest
+    skills: tuple[Skill, ...]
+    checks: ChecksReport | None
+    context: ReviewContext | None
+    """``None`` when the diff is empty."""
+    saved: tuple[Path, ...]
+
+    @property
+    def warnings(self) -> list[str]:
+        info = self.loaded.info
+        conditions = [
+            (info.state != "OPEN", f"the pull request is {info.state.lower()}"),
+            (info.is_cross_repository, f"the pull request comes from the fork {info.head_repository}"),
+            (not self.loaded.files, "the diff is empty; there is nothing to review"),
+            (self.loaded.diff_source is DiffSource.GIT, "the diff is too large for the GitHub API; built with git"),
+            (
+                len(self.loaded.files) != info.changed_file_count,
+                f"GitHub reports {info.changed_file_count} changed files, the diff contains {len(self.loaded.files)}",
+            ),
+        ]
+        warnings = [message for applies, message in conditions if applies]
+        if self.context is not None:
+            # The terminal speaks English; the report follows REVIEW_LANGUAGE.
+            warnings += [warning.render(labels(DEFAULT_LANGUAGE)) for warning in self.context.warnings]
+        if self.checks is not None:
+            warnings += [
+                f"{result.task} could not run ({result.reason}); see {result.log_file}"
+                for result in self.checks.environment_failures
+            ]
+        return warnings
+
+
+@dataclass(frozen=True)
+class InlinePublication:
+    """What happened to the findings when the review was published on the lines."""
+
+    review: PublishedReview | None
+    posted: tuple[Finding, ...]
+    skipped: tuple[Finding, ...]
+    """Already published for this revision by an earlier run."""
+    unanchored: tuple[Finding, ...]
+    """The diff shows no line of these; they stay in the text of the review."""
+
+
+@dataclass(frozen=True)
+class ReviewOutcome:
+    report: ReviewReport
+    saved: tuple[Path, ...]
+
+
+@dataclass(frozen=True)
+class ReviewPipeline:
+    settings: Settings
+    loader: PullRequestLoader
+    confirm: Confirm
+    """Asks the user a yes/no question; used before running build scripts from a fork."""
+    notify: Notify
+
+    def resolve(self, reference: str, repository: str | None) -> PullRequestTarget:
+        return resolve_target(reference, repository, self.settings, run_command)
+
+    def prepare(self, target: PullRequestTarget) -> PreparedReview:
+        skills = self._skills()
+        loaded = self.loader.load(target)
+        checks = self._checks(target, loaded) if loaded.files and self.settings.run_local_checks else None
+        context = self._context(target, loaded, skills, checks) if loaded.files else None
+        saved = self._save(target, _preparation_files(loaded, context, checks))
+        return PreparedReview(target, loaded, skills, checks, context, saved)
+
+    def review(self, prepared: PreparedReview, client: LlmClient) -> ReviewOutcome:
+        if prepared.context is None:
+            raise ReviewError("The diff is empty; there is nothing to review", ())
+        self.notify(f"Reviewing {prepared.target} with {client.label}; this can take several minutes...")
+        try:
+            model_review = request_review(client, prepared.context.prompt, self.settings.verify_findings)
+        except ReviewError as error:
+            (raw,) = self._save(prepared.target, {"raw-response.txt": _answers(error.replies)})
+            raise ReviewError(f"{error}. The answers are saved to {raw}", error.replies) from None
+        report = build_report(prepared.loaded, prepared.context, model_review, client.label, self.settings)
+        saved = self._save(
+            prepared.target,
+            {
+                "raw-response.txt": _answers(model_review.replies),
+                "review.json": report.model_dump_json(indent=2) + "\n",
+                "review.md": render_markdown(report, self.settings.review_language),
+            },
+        )
+        return ReviewOutcome(report, saved)
+
+    def saved_report(self, target: PullRequestTarget) -> ReviewReport:
+        """The review of an earlier run, so that it can be published without asking the model again."""
+        return load_report(report_directory(self.settings.reports_dir, target))
+
+    def publish_comment(self, target: PullRequestTarget, body: str) -> PublishedComment:
+        """Create the comment of this tool for the pull request, or update the one from an earlier review."""
+        return CommentPublisher(self.settings).publish(target, body)
+
+    def saved_diff(self, target: PullRequestTarget) -> list[FileDiff]:
+        return load_diff(report_directory(self.settings.reports_dir, target))
+
+    def publish_inline(
+        self,
+        target: PullRequestTarget,
+        report: ReviewReport,
+        files: Sequence[FileDiff],
+    ) -> InlinePublication:
+        """Publish the findings as comments on lines; findings already published again are left alone."""
+        publisher = CommentPublisher(self.settings)
+        published = publisher.published_inline_markers(target)
+        comments: list[InlineComment] = []
+        posted: list[Finding] = []
+        skipped: list[Finding] = []
+        unanchored: list[Finding] = []
+        for finding in report.findings:
+            anchor = anchor_of(finding, files)
+            if anchor is None:
+                unanchored.append(finding)
+                continue
+            body = render_inline_comment(finding, target, report.head_sha, anchor, self.settings.review_language)
+            if body.splitlines()[0] in published:
+                skipped.append(finding)
+                continue
+            comments.append(InlineComment(anchor.path, anchor.line, body, anchor.start_line))
+            posted.append(finding)
+        if not comments and not unanchored:
+            return InlinePublication(None, (), tuple(skipped), ())
+        body = render_review_body(report, target, unanchored, self.settings.review_language)
+        review = publisher.publish_review(target, report.head_sha, body, comments)
+        return InlinePublication(review, tuple(posted), tuple(skipped), tuple(unanchored))
+
+    def _skills(self) -> tuple[Skill, ...]:
+        if self.settings.skills_dir is None:
+            return ()
+        return tuple(load_skills(self.settings.skills_dir, self.settings.skills))
+
+    def _checks(self, target: PullRequestTarget, loaded: LoadedPullRequest) -> ChecksReport | None:
+        info = loaded.info
+        if info.is_cross_repository and not self.confirm(
+            f"{target} comes from the fork {info.head_repository}. Local checks execute its build scripts inside "
+            "the container, where they can read the mounted files. Continue?"
+        ):
+            self.notify("Warning: local checks were skipped because they were not confirmed")
+            return None
+        tasks = ", ".join(self.settings.check_tasks)
+        self.notify(f"Running Gradle {tasks} at {info.head_sha[:12]}; this can take a while...")
+        return GradleChecks(self.settings, self.loader.git_cache).run_checks(target, info.base_sha, info.head_sha)
+
+    def _context(
+        self,
+        target: PullRequestTarget,
+        loaded: LoadedPullRequest,
+        skills: tuple[Skill, ...],
+        checks: ChecksReport | None,
+    ) -> ReviewContext:
+        collected = collect_files(self.loader.git_cache, target, loaded)
+        return build_context(loaded, collected, skills, self.settings, checks)
+
+    def _save(self, target: PullRequestTarget, files: Mapping[str, str]) -> tuple[Path, ...]:
+        directory = report_directory(self.settings.reports_dir, target)
+        return tuple(write_report_file(directory, name, content) for name, content in files.items())
+
+
+def _preparation_files(
+    loaded: LoadedPullRequest,
+    context: ReviewContext | None,
+    checks: ChecksReport | None,
+) -> dict[str, str]:
+    files = {"metadata.json": loaded.snapshot().model_dump_json(indent=2) + "\n", "diff.patch": loaded.diff}
+    if context is not None:
+        files |= {"context.txt": context.prompt, "validation.txt": checks_summary(checks)}
+    if checks is not None:
+        files |= checks.logs
+    return files
+
+
+def _answers(replies: tuple[LlmReply, ...]) -> str:
+    """Every answer of the model, including a retry and the re-check of the findings."""
+    if len(replies) == 1:
+        return replies[0].text
+    return "\n\n".join(f"----- answer {number} -----\n\n{reply.text}" for number, reply in enumerate(replies, 1))

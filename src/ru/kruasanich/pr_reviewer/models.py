@@ -1,0 +1,140 @@
+"""Data models shared across the review pipeline."""
+
+from __future__ import annotations
+
+from datetime import datetime
+from enum import StrEnum
+
+from pydantic import BaseModel, ConfigDict, Field
+
+
+class FileStatus(StrEnum):
+    ADDED = "added"
+    MODIFIED = "modified"
+    DELETED = "deleted"
+    RENAMED = "renamed"
+    COPIED = "copied"
+
+
+class DiffSource(StrEnum):
+    GITHUB = "github"
+    GIT = "git"
+
+
+class ChangedFile(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    path: str
+    previous_path: str | None = None
+    status: FileStatus
+    binary: bool = False
+    additions: int = 0
+    deletions: int = 0
+
+
+class PullRequestInfo(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    number: int
+    title: str
+    body: str | None
+    url: str
+    repository: str
+    author: str
+    base_branch: str
+    head_branch: str
+    base_sha: str
+    head_sha: str
+    head_repository: str | None
+    is_cross_repository: bool
+    state: str
+    is_draft: bool
+    changed_file_count: int
+    changed_files: list[str] = []
+
+
+class PullRequestSnapshot(BaseModel):
+    """Everything collected about a pull request, saved as ``metadata.json``."""
+
+    model_config = ConfigDict(frozen=True)
+
+    pull_request: PullRequestInfo
+    files: list[ChangedFile]
+    diff_source: DiffSource
+    diff_chars: int
+
+
+class Severity(StrEnum):
+    BLOCKER = "blocker"
+    HIGH = "high"
+    MEDIUM = "medium"
+    LOW = "low"
+
+
+class Verdict(StrEnum):
+    APPROVE = "approve"
+    COMMENT = "comment"
+    REQUEST_CHANGES = "request_changes"
+
+
+class Finding(BaseModel):
+    """A finding as returned by the model; see ``schemas/review.schema.json``."""
+
+    model_config = ConfigDict(frozen=True)
+
+    id: str
+    severity: Severity
+    confidence: float = Field(ge=0, le=1)
+    file: str
+    start_line: int = Field(ge=1)
+    end_line: int = Field(ge=1)
+    title: str
+    problem: str
+    scenario: str
+    recommendation: str
+    rule_id: str | None
+
+
+class ReviewResult(BaseModel):
+    """The review as returned by the model. Unknown keys are ignored rather than failing the review."""
+
+    model_config = ConfigDict(frozen=True)
+
+    verdict: Verdict
+    summary: str
+    findings: list[Finding]
+
+
+class DiscardedFinding(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    finding: Finding
+    reason: str
+
+
+class TokenCounts(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    input: int
+    output: int
+
+
+class ReviewReport(BaseModel):
+    """The normalized review, saved as ``review.json``."""
+
+    model_config = ConfigDict(frozen=True)
+
+    repository: str
+    number: int
+    url: str
+    head_sha: str
+    model: str
+    generated_at: datetime
+    verdict: Verdict
+    model_verdict: Verdict
+    summary: str
+    findings: list[Finding]
+    discarded: list[DiscardedFinding]
+    coverage_warnings: list[str]
+    tokens: TokenCounts | None
+    duration_seconds: float

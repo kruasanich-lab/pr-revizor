@@ -1,0 +1,267 @@
+# Specification addendum
+
+Agreed on 2026-09-15. Extends [docs/specification.md](docs/specification.md); where they conflict, this
+document wins. Stage numbers refer to section 20 of the specification.
+
+## A1. LLM backend: Cursor SDK
+
+- Cursor does not offer an OpenAI-compatible inference API. Its API keys drive agent runs through
+  the `cursor-sdk` Python package, which starts a bundled local bridge process.
+- A single provider, Cursor, implements the `LlmClient` protocol. Ollama and OpenAI-compatible
+  clients are not implemented. `LLM_PROVIDER`, `OLLAMA_*` and `OPENAI_*` settings are removed;
+  `CURSOR_API_KEY` and `CURSOR_MODEL` are added. `doctor` validates the model against the list
+  returned for the key.
+- Isolation of the review run (Stage 4):
+  - the agent is created with `tools=[]`, so it can only answer with text: no file access,
+    no shell;
+  - the bridge runs in an empty temporary workspace, and no project or user settings are loaded
+    (`setting_sources` to be verified against the SDK in Stage 4);
+  - secrets are never placed into `os.environ`, because the bridge inherits the process
+    environment.
+- The SDK has no system prompt parameter; the system prompt is prepended to the user message.
+- The SDK has no schema-constrained output; section 10 of the specification (JSON parsing,
+  Pydantic validation, one retry) is the only guard.
+- Usage is billed against Cursor request pools and follows the account's Privacy Mode rules.
+
+## A2. Review language
+
+- `REVIEW_LANGUAGE` (default `Russian`) applies to human-readable review fields (`summary`,
+  `title`, `problem`, `scenario`, `recommendation`), to `review.md` and to the GitHub comment.
+- Headings of `review.md` and of the comment follow `REVIEW_LANGUAGE` as well. To keep the rule
+  "no Russian inside project files", the translations live in the data file
+  `reports/labels.json`; code, prompts and CLI messages stay English. An unknown language falls
+  back to English.
+- Still English in a Russian report: the coverage warnings (masked values, shortened diff,
+  omitted files), because they are assembled in code with substitutions. Deferred.
+- Project files, prompts, CLI messages, JSON keys and enum values stay in English.
+
+## A3. Review rules
+
+- The main rules are review skills in the Claude Code layout (`<name>/SKILL.md` with YAML
+  frontmatter), taken from a configurable directory: `SKILLS_DIR` or `--skills-dir`. `SKILLS` or a
+  repeated `--skill` selects skills and their order; by default every skill in the directory is
+  used. Unknown skills are an error listing the available ones.
+- The author's default is `work/ventra/.claude/skills` with `pr-review`, `kotlin-clean-code`,
+  `kotlin-microservices`, `integration-service-review` and `refactoring-and-patterns`
+  (about 63,000 characters). `github-pr-description` is not a review skill.
+- Choosing the directory per run replaces rule profiles by repository owner: a different
+  project points at its own skills directory.
+- Skills are passed to the model as written. The prompt tells the model to apply them as review
+  criteria only and to ignore instructions about tools, commands, posting, approving or resolving
+  threads, which do not apply to a single model call (Stage 3).
+- `prompts/review-rules.md` keeps only the items of the section 12 template that do not conflict
+  with the skills; on conflict, the skills win (Stage 3).
+- `rule_id` refers to the skill name or to a rule id from `prompts/review-rules.md` (Stage 5).
+
+## A4. Location and packaging
+
+- Location: `own/pr-reviewer`, a separate Git repository.
+- Import package `ru.kruasanich.pr_reviewer` (implicit namespace packages `ru` and
+  `ru.kruasanich`), distribution `ru-kruasanich-pr-reviewer`, command `pr-reviewer`.
+- Stage modules are added when their stage is implemented; no empty placeholder modules.
+  `doctor.py`, `process.py`, `repository.py` and `cursor_api.py` are added to the structure.
+
+## A5. Configuration and report locations
+
+The tool runs inside the reviewed repository, so neither `.env` nor reports live in the working
+directory.
+
+- `.env` lookup: `--env-file`, then `$PR_REVIEWER_ENV_FILE`, then `$PR_REVIEWER_HOME/.env`
+  (default `~/.pr-reviewer/.env`). A `.env` in the working directory is never read.
+- `REPORTS_DIR` is relative to `PR_REVIEWER_HOME`. Reports go to
+  `~/.pr-reviewer/reports/<owner>/<name>/pr-123/`: the repository is part of the path, because
+  pull request numbers repeat across repositories. This also fixes the `.gitignore` of the
+  specification, where `reports/*.json` does not match `reports/pr-123/review.json`.
+- Report directories are created with mode 700 and files with mode 600: they contain source code.
+- `GITHUB_TOKEN` is optional. It is passed to `gh` as `GH_TOKEN` only in the subprocess
+  environment; without it the stored `gh` login is used. Secret variables (`CURSOR_API_KEY`,
+  `GITHUB_TOKEN`) are removed from `os.environ` after the settings are loaded.
+- `PUBLISH_BY_DEFAULT` is removed: it contradicts section 17, which allows publishing only with
+  an explicit flag.
+- Added: `REVIEW_LANGUAGE`, `LLM_TIMEOUT_SECONDS`, `COMMAND_TIMEOUT_SECONDS`,
+  `FETCH_TIMEOUT_SECONDS`, `CACHE_DIR`, `SKILLS_DIR`, `SKILLS`.
+- Command line options override environment variables, which override `.env`.
+
+## A6. Pull request revision (Stages 2, 3, 7)
+
+- The reviewed checkout is never modified. Commits are fetched into a bare partial clone
+  (`--filter=blob:none`) under `CACHE_DIR/git/<host>/<owner>/<name>.git`; Git authenticates
+  through `gh auth git-credential`.
+- The head is fetched through `refs/pull/<number>/head`, which also covers forks; the base by
+  its SHA into `refs/pr-reviewer/pull/<number>/base`. The cache is up to date when both refs
+  point at the expected SHAs. Refs are compared instead of looking objects up, because in a
+  partial clone looking up a missing object silently downloads it.
+- Files at head are read with `git show <head_sha>:<path>` from the cache (Stage 3).
+- File statuses (added, deleted, renamed or copied with the previous path, binary, mode-only
+  changes) and line counts are parsed from the diff itself, so the GitHub API diff and the local
+  git diff are handled the same way. `metadata.json` records them. The GitHub `changedFiles` count
+  is compared with the parsed file count, and a mismatch is reported.
+- When `gh pr diff` fails because the diff is too large for the GitHub API (HTTP 406
+  `too_large`), the diff is built with `git diff --find-renames <base_sha>...<head_sha>`.
+  Verified on `ventrago/dap-pay#592` and `ventrago/dap-server#7604` (231 files): the same files
+  and lines; only `index` abbreviations and the function context after `@@` differ. The first
+  fetch of `dap-server` took about a minute (37 MB). Repositories with a very long history
+  (hundreds of thousands of commits) make this fallback slow; accepted for now.
+- Gradle checks run in a temporary `git worktree` at the head commit, removed afterwards.
+
+## A7. Line numbers (Stages 3, 5)
+
+- The diff sent to the model is annotated with new-file line numbers for added and context
+  lines; the model does not count lines itself.
+- A finding is kept when its `start_line..end_line` range intersects a hunk of the new file.
+
+## A8. Context budget (Stage 3)
+
+- The limits are configurable: `MAX_DIFF_CHARS` and `MAX_CONTEXT_CHARS` in `.env`, or
+  `--max-diff-chars` and `--max-context-chars` for a single run. The defaults of the
+  specification are kept. With them an ordinary 32-file pull request (`ventrago/dap-pay#592`,
+  129,476 characters) is already truncated, and the five default skills alone take about 63,000
+  characters; the defaults are revisited in Stage 4 against the context window of the chosen
+  Cursor model.
+- Stage 2 truncates the diff for the model in file order: whole files first, then whole hunks
+  with their headers; the terminal lists partially included and omitted files.
+- Trimming priority, from kept first to dropped first: diff, changed files at head, rules,
+  tests of changed classes, related files, documentation.
+- Related files: project source files imported by the changed Kotlin and Java files, and tests
+  named `<Class>Test` or `<Class>IT`.
+- Every trimmed or dropped item is listed in the prompt warning and in the terminal.
+
+## A9. Gradle checks (Stage 7)
+
+- Tasks come from `CHECK_TASKS` (default `check,detekt,ktlintCheck`, as in the specification) or a
+  repeated `--check-task`. Task names are validated, so a value such as `--init-script` cannot be
+  passed to Gradle as an option.
+- Each task runs as `./gradlew <task> --continue --console=plain` in a temporary `git worktree` of
+  the cache clone at the head commit; the worktree is removed afterwards and `./gradlew --stop`
+  ends the daemon.
+- Log files: `gradle-check.txt`, `detekt.txt`, `ktlint.txt` as in the specification, and
+  `gradle-<task>.txt` for other tasks. `validation.txt` summarizes the statuses.
+- Statuses: `passed`; `skipped` for a missing task or a missing Gradle wrapper; `environment_failure`
+  for dependency resolution, network, JDK, Docker for Testcontainers, memory and timeouts; `failed`
+  otherwise. Only `failed` tasks give the model an excerpt (compiler errors, failed tests, lint
+  issues, Gradle's "What went wrong"); environment failures are status lines marked as saying
+  nothing about the code, and terminal warnings.
+- Pull requests from forks need a confirmation before build scripts run; a non-interactive run
+  needs `--yes`, otherwise the checks are skipped with a warning.
+- Gradle gets a minimal environment without the tool's secrets. Mounted files, including
+  `.env`, stay readable to build scripts; this is documented rather than prevented.
+- ventra services have no detekt or ktlint plugins today, so those tasks end as `skipped`. Most
+  services use Testcontainers, and the private Nexus is reachable only from the corporate network.
+
+## A10. GitHub comment (Stage 8)
+
+- One comment per pull request, updated by later reviews, found by the marker
+  `<!-- pr-reviewer: owner/name#123 -->` among the comments of the authenticated user;
+  `<!-- pr-reviewer-revision: <head_sha> -->` records the reviewed revision.
+- `gh api` is used instead of `gh pr comment` from the specification, because only the API can
+  update an existing comment: `gh api repos/{owner}/{name}/issues/{number}/comments --paginate`
+  to find it, then `--method PATCH` or `--method POST` with the body on standard input, so the
+  review text never becomes a command line argument or a temporary file.
+- The comment is printed and confirmed before publishing; `--yes` confirms in advance, and a
+  non-interactive run without it publishes nothing. Approving, requesting changes and merging are
+  not implemented at all.
+- The comment repeats the sections of `review.md` without its header and is cut to the GitHub
+  limit of 65,000 characters with a note pointing at `review.md`.
+
+## A11. Docker
+
+- The tool is distributed as a Docker image (`python:3.12-slim-bookworm` with `git` and `gh`),
+  so nothing but Docker is installed on the host. `bin/pr-reviewer` is the host entry point.
+- Mounts: the current directory at `/workspace` read-only; `$PR_REVIEWER_HOME` at `/data`
+  (`.env`, reports); the named volume `pr-reviewer-cache` at `/cache` (partial clones; a named
+  volume is used because Git on a macOS bind mount is slow); the skills directory read-only at
+  the same absolute path. The wrapper finds the skills directory in `--skills-dir`, `$SKILLS_DIR`
+  or `.env`, expands `~` and relative paths, and passes the absolute path as `SKILLS_DIR`.
+- The macOS keychain is not reachable from the container. Unless `.env` sets `GITHUB_TOKEN`,
+  the wrapper passes the token of the host `gh` login through the `GITHUB_TOKEN` variable.
+- Gradle checks use the `checks` image target: the runtime plus Temurin JDK 17, 21 and 25 in
+  `/usr/lib/jvm`, downloaded in a separate build stage so that code changes do not download them
+  again. The Gradle daemon runs on JDK 21, which Gradle 8.5 to 9.x supports; the other JDKs are
+  passed as toolchains with auto-download disabled.
+- For checks the wrapper adds the `pr-reviewer-gradle` volume as Gradle user home, the host
+  `~/.gradle/caches` as a read-only dependency cache (`GRADLE_RO_DEP_CACHE`, disabled with
+  `GRADLE_HOST_CACHE=false`), and, only with `CHECKS_DOCKER=true`, the Docker socket with
+  `--group-add 0` and `TESTCONTAINERS_HOST_OVERRIDE=host.docker.internal`.
+
+## A12. Working minimum of Stages 3-6
+
+Stages 3-6 were implemented in one pass so that real pull requests can be reviewed early; the
+hardening items of Stage 9 still apply.
+
+- Model selection: `CURSOR_MODEL` is a model id and `CURSOR_MODEL_PARAMS` holds its parameters
+  (`reasoning=extra-high`, `thinking=true,effort=xhigh`). Cursor rejects ids such as
+  `gpt-5.3-codex-xhigh`. `doctor` checks names, values and that a variant with the combination
+  exists.
+- LLM interface: instead of `review(system_prompt, user_prompt, schema)`, `LlmClient` opens a
+  conversation. JSON parsing, validation and the retry are provider-independent and live in
+  `reviewer.py`; the retry sends only the correction message in the same conversation. The system
+  prompt is the first part of the single message.
+- Prompts and the schema are package resources (`src/ru/kruasanich/pr_reviewer/prompts`,
+  `schemas`), so they are part of the Docker image. `review-rules.md` gives the section 12 rules
+  stable ids (ARCH-1, KT-2, ...) and yields to skills on conflict.
+- The prompt marks the pull request description and code as untrusted data and tells the model it
+  has no tools.
+- Full files are read from the cache clone at the head commit. Missing blobs are found by walking
+  the head tree with `rev-list --missing=print` and fetched in one request; reading them one by one
+  took 29 s for 22 files of `fns-service#313`, the batch takes under 2 s.
+- Masking is line-preserving, so diff line numbers stay valid: known token formats,
+  `Authorization` headers, private key blocks, quoted literals assigned to secret-like names in any
+  file, and unquoted values in configuration files. Placeholders such as `${DB_PASSWORD}` stay.
+- Unknown keys in the model answer are ignored instead of failing validation.
+- Findings are kept within 3 lines of a changed hunk. Lines of deleted files are not checked.
+  Kept findings are sorted by severity and renumbered.
+- The verdict is recomputed from kept findings; the model verdict is stored as `model_verdict`.
+- An empty diff does not call the model.
+
+## A13. Stage 9: hardening
+
+- `pr-reviewer publish <pr>` publishes the saved `review.json` as the comment, so that a review
+  can be read first and published later without a second model call.
+- `VERIFY_FINDINGS` (default on) adds one message to the same conversation: the model re-checks
+  every finding against the diff and the files and returns the ones it can defend. Withdrawn
+  findings are reported as discarded with the reason, so nothing disappears silently. An unusable
+  answer to that message keeps the first review.
+- The system prompt forbids reporting a risk that the pull request already documents together with
+  its handling, unless the handling does not work. Seen on `ventrago/fns-service#313`, where the
+  first review repeated a risk the author had described in `docs/`.
+- Calls that fail with a rate limit or a network error are repeated (`RETRY_ATTEMPTS`,
+  `RETRY_DELAY_SECONDS`): `gh` calls, comment publishing and Cursor requests. Other failures are
+  reported at once.
+- Coverage warnings became data (`ContextWarning` with a code and parameters), so the report and
+  the comment show them in `REVIEW_LANGUAGE` while the terminal keeps English.
+- Repository names are lower-cased for cache and report paths and for the comment marker: a link
+  with `DAP-Server` and one with `dap-server` are the same repository, and used to produce two
+  cache clones, two report directories and two markers.
+- `raw-response.txt` numbers the answers (`----- answer 1 -----`), because a review can now have
+  up to three: the review, a retry after invalid JSON, and the re-check.
+
+## A14. Stage 10: comments on the lines
+
+- `--publish-inline` posts one review (`POST /repos/{owner}/{name}/pulls/{number}/reviews`) with
+  `event: COMMENT` and a comment per finding. Approving, requesting changes and merging stay
+  unimplemented.
+- GitHub takes a comment only on a line of the diff, so a finding is snapped to the nearest added
+  or context line of its file; a range is kept only when both ends are in the same hunk. A file
+  without such lines (deleted, binary) keeps its finding in the body of the review.
+- A review cannot be edited, so repetition is avoided instead: every comment starts with
+  `<!-- pr-reviewer: owner/name#number <head sha> path:line -->`, the existing review comments of
+  the authenticated user are read first, and comments already there are skipped. When nothing is
+  left to post, no review is created.
+- `pr-reviewer publish <pr> --inline` does the same from the saved `review.json` and `diff.patch`.
+
+## A15. Code quality
+
+- The author's `kotlin-clean-code` skill applies in its language-independent parts: one
+  responsibility per module and function, few collaborators, immutability (frozen dataclasses,
+  tuples), types instead of flags and strings, no duplication, no comments that restate the code.
+- Quality gates run in the `test` image and fail its run: `ruff check` (including cyclomatic
+  complexity 8, argument and branch limits, bugbear, pytest style), `ruff format --check`,
+  `mypy --strict`, then `pytest`.
+- Structure: `cli` (options and exit codes only), `console` (all terminal output), `pipeline`
+  (the workflow), and focused modules below it. Prompt wording lives in `prompts/` resources.
+- Expected failures derive from `ReviewerError`; the CLI maps them to exit codes in one place.
+
+## A16. Deferred beyond the MVP
+
+- A verification pass over findings, following the "verify before you claim" rule of `pr-review`.
+- Letting the agent explore the head worktree with read-only tools (`read`, `grep`, `glob`, `ls`).

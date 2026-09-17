@@ -1,0 +1,159 @@
+"""Terminal output and questions. Everything else in the package is free of terminal I/O."""
+
+from __future__ import annotations
+
+import sys
+from collections import Counter
+from collections.abc import Iterable, Sequence
+
+import typer
+
+from .config import Settings
+from .doctor import CheckResult, Status
+from .models import DiffSource, FileStatus, ReviewReport, Severity
+from .pipeline import Confirm, InlinePublication, PreparedReview, ReviewOutcome
+from .report import location
+
+_LABEL_WIDTH = 14
+_DOCTOR_LABELS = {Status.OK: "OK  ", Status.WARN: "WARN", Status.FAIL: "FAIL"}
+_DIFF_SOURCES = {DiffSource.GITHUB: "the GitHub API", DiffSource.GIT: "local git"}
+
+
+def notify(message: str) -> None:
+    typer.echo(message, err=True)
+
+
+def error(message: str) -> None:
+    typer.echo(f"Error: {message}", err=True)
+
+
+def confirmation(assume_yes: bool) -> Confirm:
+    """Ask on the terminal; without one, only ``--yes`` confirms."""
+
+    def confirm(question: str) -> bool:
+        if assume_yes:
+            return True
+        if not sys.stdin.isatty():
+            notify(f"{question} Pass --yes to confirm in a non-interactive run.")
+            return False
+        return typer.confirm(question, default=False)
+
+    return confirm
+
+
+def print_doctor(results: Iterable[CheckResult]) -> None:
+    for result in results:
+        typer.echo(f"[{_DOCTOR_LABELS[result.status]}] {result.name}: {result.detail}")
+
+
+def print_preparation(prepared: PreparedReview, settings: Settings) -> None:
+    _print_rows(_preparation_rows(prepared, settings))
+    for warning in prepared.warnings:
+        notify(f"Warning: {warning}")
+
+
+def print_review(outcome: ReviewOutcome) -> None:
+    report = outcome.report
+    typer.echo("")
+    _print_rows(
+        [
+            ("Verdict", _verdict(report)),
+            ("Summary", report.summary.strip()),
+            ("Findings", _findings_count(report)),
+        ]
+    )
+    for finding in report.findings:
+        typer.echo(f"  {finding.id} [{finding.severity}] {location(finding)}  {finding.title}")
+    _print_rows([("Model", _model_usage(report)), *(("Saved", str(path)) for path in outcome.saved)])
+
+
+def print_comment(body: str) -> None:
+    typer.echo("\nThe following comment will be published to GitHub:\n")
+    typer.echo(body)
+    typer.echo("")
+
+
+def print_inline(publication: InlinePublication) -> None:
+    if publication.review is None:
+        notify("Every finding is already published on its line; nothing was added.")
+        return
+    counts = [f"{len(publication.posted)} on lines"]
+    if publication.skipped:
+        counts.append(f"{len(publication.skipped)} already published")
+    if publication.unanchored:
+        counts.append(f"{len(publication.unanchored)} without a line in the diff, kept in the review text")
+    _print_rows([("Inline", ", ".join(counts)), ("Published", publication.review.url)])
+
+
+def _preparation_rows(prepared: PreparedReview, settings: Settings) -> list[tuple[str, str]]:
+    info = prepared.loaded.info
+    fork = f" from fork {info.head_repository}" if info.is_cross_repository else ""
+    rows = [
+        ("Pull request", f"{info.repository}#{info.number} ({info.state.lower()}{', draft' if info.is_draft else ''})"),
+        ("Title", info.title),
+        ("Author", info.author),
+        ("Branches", f"{info.head_branch} -> {info.base_branch}"),
+        ("Head", f"{info.head_sha[:12]}{fork}"),
+        ("Files", _files_summary(prepared)),
+        ("Diff", _diff_summary(prepared)),
+        ("Skills", _skills_summary(prepared, settings)),
+        ("Limits", f"diff {settings.max_diff_chars} chars, context {settings.max_context_chars} chars"),
+    ]
+    if prepared.checks is not None:
+        rows.append(("Checks", ", ".join(f"{result.task} {result.status}" for result in prepared.checks.results)))
+    if prepared.context is not None:
+        context = prepared.context
+        rows.append(
+            (
+                "Context",
+                f"{len(context.prompt)} chars; {len(context.included_files)} full files, "
+                f"{len(context.omitted_files)} omitted, {len(context.excluded_files)} excluded",
+            )
+        )
+    return rows + [("Saved", str(path)) for path in prepared.saved]
+
+
+def _files_summary(prepared: PreparedReview) -> str:
+    files = [file_diff.file for file_diff in prepared.loaded.files]
+    statuses = Counter(file.status for file in files)
+    counts = ", ".join(f"{statuses[status]} {status}" for status in FileStatus if statuses[status])
+    binary = sum(file.binary for file in files)
+    return f"{len(files)}" + (f": {counts}" if counts else "") + f"; {binary} binary"
+
+
+def _diff_summary(prepared: PreparedReview) -> str:
+    loaded = prepared.loaded
+    additions = sum(file_diff.file.additions for file_diff in loaded.files)
+    deletions = sum(file_diff.file.deletions for file_diff in loaded.files)
+    return f"{len(loaded.diff)} chars, +{additions} -{deletions}, from {_DIFF_SOURCES[loaded.diff_source]}"
+
+
+def _skills_summary(prepared: PreparedReview, settings: Settings) -> str:
+    if settings.skills_dir is None:
+        return "none (SKILLS_DIR is not set)"
+    if not prepared.skills:
+        return "none found"
+    names = ", ".join(skill.name for skill in prepared.skills)
+    return f"{len(prepared.skills)}: {names} ({sum(len(skill.body) for skill in prepared.skills)} chars)"
+
+
+def _verdict(report: ReviewReport) -> str:
+    if report.model_verdict == report.verdict:
+        return str(report.verdict)
+    return f"{report.verdict} (model: {report.model_verdict})"
+
+
+def _findings_count(report: ReviewReport) -> str:
+    severities = Counter(finding.severity for finding in report.findings)
+    counts = ", ".join(f"{severities[severity]} {severity}" for severity in Severity if severities[severity])
+    return f"{len(report.findings)}" + (f" ({counts})" if counts else "") + f"; {len(report.discarded)} discarded"
+
+
+def _model_usage(report: ReviewReport) -> str:
+    tokens = f", {report.tokens.input} input / {report.tokens.output} output tokens" if report.tokens else ""
+    return f"{report.model}, {report.duration_seconds:.0f}s{tokens}"
+
+
+def _print_rows(rows: Sequence[tuple[str, str]]) -> None:
+    for label, value in rows:
+        typer.echo(f"{label:<{_LABEL_WIDTH}}{value}")

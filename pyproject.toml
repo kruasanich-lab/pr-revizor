@@ -1,0 +1,78 @@
+[build-system]
+requires = ["hatchling>=1.24"]
+build-backend = "hatchling.build"
+
+[project]
+name = "ru-kruasanich-pr-reviewer"
+version = "0.1.0"
+description = "Local LLM-assisted review of GitHub pull requests in Kotlin and Spring Boot repositories"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "cursor-sdk>=1.0.31,<2",
+    "pydantic>=2.11,<3",
+    "python-dotenv>=1.0,<2",
+    "pyyaml>=6,<7",
+    "typer>=0.12,<1",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "ruff>=0.13", "mypy>=1.18", "types-PyYAML>=6"]
+
+[project.scripts]
+pr-reviewer = "ru.kruasanich.pr_reviewer.cli:app"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/ru"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+
+[tool.ruff.lint]
+select = [
+    "E", "W", "F",  # pycodestyle, pyflakes
+    "I",            # import order
+    "N",            # naming
+    "UP",           # modern syntax
+    "B",            # likely bugs
+    "C4", "SIM",    # simpler comprehensions and conditions
+    "C90",          # cyclomatic complexity
+    "PL",           # pylint: arguments, branches, statements, magic values
+    "RET", "ARG",   # returns, unused arguments
+    "PT",           # pytest style
+    "PTH",          # pathlib over os.path
+    "RUF",
+]
+ignore = [
+    "PLR2004",  # magic values in comparisons read fine in tests and protocol parsing
+    "RUF001",   # Cyrillic text in test data is intended
+]
+
+[tool.ruff.lint.mccabe]
+max-complexity = 8
+
+[tool.ruff.lint.pylint]
+max-args = 6
+max-branches = 10
+max-statements = 40
+
+[tool.ruff.lint.per-file-ignores]
+# Test data (diffs, tool output) is kept verbatim on one line.
+"tests/**" = ["PLR0913", "ARG001", "ARG002", "E501"]
+# Typer maps each command line option to one function parameter.
+"src/ru/kruasanich/pr_reviewer/cli.py" = ["PLR0913", "PLR0917"]
+
+[tool.mypy]
+strict = true
+python_version = "3.12"
+mypy_path = "src"
+namespace_packages = true
+explicit_package_bases = true
+
+[[tool.mypy.overrides]]
+module = "cursor_sdk.*"
+ignore_missing_imports = true

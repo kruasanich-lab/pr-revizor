@@ -1,0 +1,313 @@
+# pr-reviewer
+
+A local command line tool that reviews GitHub pull requests in Kotlin and Spring Boot
+repositories with an LLM (through the Cursor SDK) and saves the result as JSON and Markdown
+reports. Nothing is published to GitHub unless explicitly requested.
+
+The [specification](docs/specification.md) is extended by [SPEC-ADDENDUM.md](SPEC-ADDENDUM.md);
+where they conflict, the addendum wins.
+
+## Status
+
+All ten stages of the specification: configuration, Docker images, `pr-reviewer doctor`, pull
+request collection, context building (`pr-reviewer context`), the model review
+(`pr-reviewer review`) with JSON and Markdown reports, local Gradle checks (`--run-checks`),
+one GitHub comment (`--publish-comment`) and comments on the lines (`--publish-inline`).
+
+## Requirements
+
+- Docker (Docker Desktop on macOS)
+- A Cursor API key (user or service account key; team admin keys are not supported by the SDK)
+- GitHub access: either a logged-in host `gh` or `GITHUB_TOKEN` in `.env`
+
+Python, Git, GitHub CLI and the Cursor SDK live inside the image.
+
+## Quick start
+
+```bash
+git clone <repository>
+cd pr-reviewer
+
+docker build --target runtime -t pr-reviewer .
+docker build --target checks -t pr-reviewer:checks .   # only for --run-checks: adds JDK 17, 21 and 25
+
+mkdir -p ~/.pr-reviewer
+cp .env.example ~/.pr-reviewer/.env
+chmod 600 ~/.pr-reviewer/.env
+```
+
+Edit `~/.pr-reviewer/.env`: set `CURSOR_API_KEY` and point `SKILLS_DIR` at the review skills,
+for example:
+
+```bash
+SKILLS_DIR=~/IdeaProjects/work/ventra/.claude/skills
+SKILLS=pr-review,kotlin-clean-code,kotlin-microservices,integration-service-review,refactoring-and-patterns
+```
+
+Make the wrapper available on `PATH`, for example:
+
+```bash
+ln -s "$PWD/bin/pr-reviewer" /usr/local/bin/pr-reviewer
+```
+
+Configuration check (run it from the repository you are going to review):
+
+```bash
+cd /path/to/kotlin-service
+pr-reviewer doctor
+```
+
+If `CURSOR_MODEL` is empty or unknown, `doctor` prints the models available to your key.
+
+## How the container runs
+
+`bin/pr-reviewer` runs `docker run --rm` with:
+
+| Host | Container | Access |
+|---|---|---|
+| current directory | `/workspace` | read-only, the reviewed repository |
+| `$PR_REVIEWER_HOME` (default `~/.pr-reviewer`) | `/data` | `.env` and reports |
+| named volume `pr-reviewer-cache` | `/cache` | partial clones of reviewed repositories |
+| skills directory (`--skills-dir`, `$SKILLS_DIR` or `SKILLS_DIR` in `.env`) | the same absolute path | read-only |
+| `GITHUB_TOKEN`, or the token from `gh auth token` | `GITHUB_TOKEN` variable | only when `.env` does not set it |
+
+Paths printed by the tool are container paths: `/data/.env` is `~/.pr-reviewer/.env`.
+Inside the container, `--env-file` must point to a file under `/data`.
+
+The wrapper resolves the skills directory on the host (`~` and relative paths included), mounts
+it, and passes the absolute path to the container. A directory that does not exist is not
+mounted, so Docker does not create it; the tool reports the error. Symbolic links inside the
+skills directory that point outside it are not reachable from the container.
+
+With `--run-checks` (or `RUN_LOCAL_CHECKS=true`) the wrapper uses the `pr-reviewer:checks` image
+and adds:
+
+| Host | Container | When |
+|---|---|---|
+| named volume `pr-reviewer-gradle` | `/gradle` (Gradle user home) | always |
+| `~/.gradle/caches` | `/gradle-host-cache`, read-only dependency cache | unless `GRADLE_HOST_CACHE=false` |
+| `/var/run/docker.sock` | the same path, for Testcontainers | only with `CHECKS_DOCKER=true` |
+
+Wrapper variables: `PR_REVIEWER_IMAGE` (default `pr-reviewer:latest`), `PR_REVIEWER_CHECKS_IMAGE`
+(default `pr-reviewer:checks`), `PR_REVIEWER_HOME`, `GRADLE_HOST_CACHE`, `CHECKS_DOCKER`.
+
+## Configuration
+
+Settings are read from a dotenv file and from environment variables; environment variables win.
+
+The dotenv file is looked up in this order:
+
+1. `--env-file <path>`
+2. `$PR_REVIEWER_ENV_FILE`
+3. `$PR_REVIEWER_HOME/.env`
+
+A `.env` file in the working directory is never read, because the tool runs inside the
+reviewed repository. Values from the dotenv file are not exported to the process environment,
+and secret variables are removed from it after loading.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `CURSOR_API_KEY` | none | Cursor API key, required |
+| `CURSOR_MODEL` | none | Model id, required |
+| `CURSOR_MODEL_PARAMS` | none | Model parameters, `name=value` separated by commas, such as `reasoning=extra-high` |
+| `GITHUB_HOST` | `github.com` | GitHub host |
+| `GITHUB_TOKEN` | none | GitHub token; without it the stored `gh` login is used |
+| `REVIEW_LANGUAGE` | `Russian` | Language of review texts, report headings and the GitHub comment (`English` or `Russian`) |
+| `MIN_CONFIDENCE` | `0.80` | Findings below this confidence are dropped |
+| `MAX_DIFF_CHARS` | `120000` | Diff size sent to the model |
+| `MAX_CONTEXT_CHARS` | `180000` | Total context size sent to the model |
+| `VERIFY_FINDINGS` | `true` | Make the model re-check its findings; one more call per review |
+| `RETRY_ATTEMPTS` | `3` | Attempts for calls that hit a rate limit or a network error |
+| `RETRY_DELAY_SECONDS` | `5` | Pause between those attempts |
+| `RUN_LOCAL_CHECKS` | `false` | Run Gradle checks without `--run-checks` |
+| `CHECK_TASKS` | `check,detekt,ktlintCheck` | Gradle tasks, run one by one |
+| `CHECK_TIMEOUT_SECONDS` | `1800` | Timeout of one Gradle task |
+| `GRADLE_OFFLINE` | `false` | Run Gradle with `--offline` (dependencies only from caches) |
+| `LLM_TIMEOUT_SECONDS` | `600` | Timeout of one model call |
+| `COMMAND_TIMEOUT_SECONDS` | `60` | Timeout of `git`, `gh` and Cursor API calls |
+| `FETCH_TIMEOUT_SECONDS` | `300` | Timeout of fetching a repository into the cache |
+| `REPOSITORY_PATH` | `.` | Local checkout used to detect the repository |
+| `REPORTS_DIR` | `reports` | Report directory, relative to `PR_REVIEWER_HOME` |
+| `CACHE_DIR` | `cache` | Partial clones, relative to `PR_REVIEWER_HOME`; `/cache` in Docker |
+| `SKILLS_DIR` | none | Directory with review skills: `<name>/SKILL.md` with YAML frontmatter |
+| `SKILLS` | all | Comma-separated skill names to use, in this order |
+
+Command line options win over environment variables, which win over `.env`.
+
+## Commands
+
+| Command | Description |
+|---|---|
+| `pr-reviewer doctor [--skills-dir DIR] [--skill NAME]... [--model ID] [--model-param NAME=VALUE]... [--run-checks]` | Check Python, Git, GitHub CLI and its authentication, the `.env` file, the Cursor key and model, the skills, the current repository and `./gradlew`; with `--run-checks` also the JDKs and the Docker socket |
+| `pr-reviewer context <number or URL> [options]` | Build the review context without calling the LLM |
+| `pr-reviewer review <number or URL> [options]` | Review the pull request with the LLM and save the reports; nothing is published |
+| `pr-reviewer publish <number or URL> [--repo] [--yes] [--inline]` | Publish the review saved by an earlier run, without asking the model again |
+
+`context` and `review` options:
+
+| Option | Overrides |
+|---|---|
+| `--repo owner/name` | repository detection |
+| `--skills-dir DIR` | `SKILLS_DIR` |
+| `--skill NAME` (repeatable) | `SKILLS` |
+| `--max-diff-chars N` | `MAX_DIFF_CHARS` |
+| `--max-context-chars N` | `MAX_CONTEXT_CHARS` |
+| `--model ID` (`review` only) | `CURSOR_MODEL` |
+| `--model-param NAME=VALUE` (`review` only, repeatable) | `CURSOR_MODEL_PARAMS` |
+| `--run-checks` | `RUN_LOCAL_CHECKS` |
+| `--check-task TASK` (repeatable) | `CHECK_TASKS` |
+| `--publish-comment` (`review` only) | publishes the review as one GitHub comment |
+| `--publish-inline` (`review` only) | publishes the findings as comments on the lines |
+| `--no-verify` (`review` only) | `VERIFY_FINDINGS` |
+| `--yes` | answers yes to confirmations: fork build scripts, publishing |
+
+Reasoning effort, thinking, context size and fast mode are model parameters in Cursor, not parts
+of the model id: use `CURSOR_MODEL=gpt-5.3-codex` with `CURSOR_MODEL_PARAMS=reasoning=extra-high`,
+not `gpt-5.3-codex-xhigh`. `doctor` validates the parameters against the model's variants and
+lists them.
+
+Example: `pr-reviewer context 592 --skill pr-review --skill kotlin-clean-code --max-diff-chars 300000`.
+
+The pull request is given as `123`, `#123` or a URL such as
+`https://github.com/owner/name/pull/123`. For a number, the repository comes from `--repo` or
+from the `origin` remote of the current directory.
+
+Both commands write to `reports/<owner>/<name>/pr-<number>/` (readable by the owner only):
+
+| File | Content |
+|---|---|
+| `metadata.json` | Pull request and changed files: status, rename source, binary flag, line counts |
+| `diff.patch` | The complete diff |
+| `context.txt` | The exact prompt sent to the model |
+| `validation.txt` | Local check results, or a note that they were not run |
+| `gradle-check.txt`, `detekt.txt`, `ktlint.txt`, `gradle-<task>.txt` | With `--run-checks`: full Gradle output of each task |
+| `raw-response.txt` | `review` only: the model answers, including a retry |
+| `review.json` | `review` only: the normalized review |
+| `review.md` | `review` only: the review for reading |
+
+### How the context is built
+
+The prompt contains, in this order: the system prompt, pull request metadata, review rules
+(built-in baseline rules and the selected skills), validation results, the changed files list,
+full files at the head revision, the diff with new-file line numbers, and output requirements.
+
+- Full files are read at the head commit from the cache clone. Deleted, binary, generated and
+  build files, files that may contain secrets (`.env`, keys, certificates, credentials) and
+  unsupported types are left out. `AGENTS.md`, `CODE_REVIEW.md` and `CLAUDE.md` at the repository
+  root are added when they exist.
+- Secret-like values (tokens, passwords, keys, `Authorization` headers) are masked in the diff and
+  in files; the number of masked values is reported.
+- The diff gets up to `MAX_DIFF_CHARS` first; full files fill the rest of `MAX_CONTEXT_CHARS` by
+  kind: main sources, migrations, configuration, build files, tests, repository guides,
+  documentation. Whatever does not fit is listed in the prompt and in the terminal.
+- When the instructions and skills alone exceed `MAX_CONTEXT_CHARS`, the command fails with a hint
+  to raise the limit or select fewer skills.
+
+### Local Gradle checks
+
+With `--run-checks`, each task of `CHECK_TASKS` runs with `./gradlew <task> --continue` in a temporary
+worktree of the cache clone at the head commit; the reviewed checkout is not touched. Each task
+gets one status:
+
+| Status | Meaning | In the prompt |
+|---|---|---|
+| `passed` | exit code 0 | status line |
+| `failed` | compilation, test or lint failure | status line and an excerpt: compiler errors, failed tests, lint issues, "What went wrong" |
+| `environment_failure` | dependency resolution, network, JDK, Docker for Testcontainers, memory, timeout | status line saying it says nothing about the code |
+| `skipped` | the task does not exist in the project, or there is no Gradle wrapper | status line |
+
+Environment failures are also shown as warnings with the log file name. The model is told not to
+repeat issues that detekt or ktlint already report.
+
+Security:
+
+- Build scripts of the pull request are executed. For a pull request from a fork the tool asks
+  for confirmation; a non-interactive run needs `--yes`, otherwise the checks are skipped.
+- Gradle gets a minimal environment (`PATH`, `HOME`, `JAVA_HOME`, Gradle and Testcontainers
+  variables) without `CURSOR_API_KEY` or `GITHUB_TOKEN`. Files mounted into the container,
+  including `~/.pr-reviewer/.env`, are still readable by build scripts.
+- `CHECKS_DOCKER=true` gives the container, and the build scripts, control over Docker.
+
+Requirements and limits:
+
+- The `pr-reviewer:checks` image provides JDK 17, 21 and 25 as Gradle toolchains; the Gradle
+  daemon runs on 21 (Gradle 8.5 to 9.x).
+- Private artifact repositories (such as a corporate Nexus) must be reachable from Docker, or the
+  dependencies must be in `~/.gradle/caches` (add `GRADLE_OFFLINE=true` when the repository is not
+  reachable at all).
+- Kotlin builds with tests need more memory than the Docker Desktop default of 4 GB.
+- Without `CHECKS_DOCKER=true`, tests that use Testcontainers end as environment failures.
+
+### The GitHub comment
+
+`pr-reviewer review <pr> --publish-comment` prints the comment, asks for a confirmation and only
+then publishes it. `pr-reviewer publish <pr>` does the same with the review saved by an earlier
+run, so a review can be read first and published later without paying for a second model call. Without the flag nothing leaves the machine. A non-interactive run needs
+`--yes`, otherwise nothing is published. The tool never approves a pull request, never requests
+changes and never merges.
+
+The comment carries two markers:
+
+```
+<!-- pr-reviewer: owner/name#123 -->
+<!-- pr-reviewer-revision: <head sha> -->
+```
+
+A later review of the same pull request finds the comment by the first marker among the comments
+of the authenticated user and updates it, so there is one comment per pull request; the second
+marker records the reviewed revision. Comments longer than the GitHub limit are cut with a note
+that the full review is in `review.md`.
+
+### Comments on the lines
+
+`--publish-inline` (or `pr-reviewer publish <pr> --inline`) posts one review with a comment on the
+line of every finding. The event is always a comment: the tool never approves and never requests
+changes.
+
+- GitHub accepts a comment only on a line the diff shows, so a finding pointing a few lines beside
+  one is moved to the nearest added or context line of the same file. A range is kept only inside
+  one hunk.
+- A finding whose file has no lines in the diff (a deleted or binary file) stays in the text of the
+  review, with its file and line.
+- Every comment carries a marker with the revision, the file and the line. A second run of the same
+  revision skips the comments that are already there, so repeating a review does not repeat the
+  threads.
+
+### How the review is checked
+
+With `VERIFY_FINDINGS` (the default), the model is asked once more, in the same conversation, to
+defend every finding against the diff and the files, and to drop what it cannot. Findings it
+withdraws are kept in the report as discarded, with the reason. The re-check costs one more call;
+`--no-verify` skips it.
+
+The prompt also tells the model not to report a risk that the pull request itself already
+describes together with the way it is handled, unless that handling does not work.
+
+The model gets no tools and answers with JSON. An answer that is not valid review JSON is retried
+once in the same conversation; after a second failure the answers are saved to `raw-response.txt`
+and the command fails. Findings are dropped, with the reason recorded in `review.json` and
+`review.md`, when their confidence is below `MIN_CONFIDENCE`, their file is not changed by the pull
+request, or their lines are more than 3 lines away from every changed hunk. The verdict is
+recomputed from the kept findings: `request_changes` for a blocker or high finding, `comment` for
+other findings, `approve` when none are left; the model's own verdict is kept as `model_verdict`.
+
+The command also warns when the pull request is not open, comes from a fork, or has an empty diff
+(then the model is not called).
+
+When the diff is too large for the GitHub API (more than 300 files or 20,000 lines), it is built
+with `git diff base...head` from a partial clone in `CACHE_DIR`. The first fetch of a repository
+downloads its commit history without file contents (about a minute and 40 MB for a large
+service); later runs reuse it.
+
+Exit codes: `doctor` returns 1 when a check fails; `context` and `review` return 1 on GitHub,
+input, context or model errors; all commands return 2 when the configuration is invalid (for
+`review`, also when `CURSOR_API_KEY` or `CURSOR_MODEL` is missing).
+
+## Tests
+
+```bash
+docker build --target test -t pr-reviewer:test .
+docker run --rm pr-reviewer:test
+```
+
+Without Docker: `python3.12 -m venv .venv && .venv/bin/pip install -e '.[dev]' && .venv/bin/pytest`.

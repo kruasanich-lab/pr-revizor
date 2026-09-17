@@ -1,0 +1,130 @@
+#!/usr/bin/env bash
+# Runs pr-reviewer in Docker.
+#
+# Mounts:
+#   current directory      -> /workspace (read-only), the reviewed repository
+#   $PR_REVIEWER_HOME      -> /data, .env and reports (default ~/.pr-reviewer)
+#   volume pr-reviewer-cache -> /cache, partial clones of reviewed repositories
+#   skills directory       -> the same absolute path (read-only); from --skills-dir, $SKILLS_DIR or .env
+# With --run-checks (or RUN_LOCAL_CHECKS=true) the image with JDKs is used, plus:
+#   volume pr-reviewer-gradle -> /gradle, Gradle user home
+#   ~/.gradle/caches       -> read-only dependency cache, unless GRADLE_HOST_CACHE=false
+#   Docker socket          -> only with CHECKS_DOCKER=true, for Testcontainers
+# Unless .env sets GITHUB_TOKEN, the token of the host `gh` login is passed to the container.
+# Works with the bash 3.2 that ships with macOS.
+set -euo pipefail
+
+home="${PR_REVIEWER_HOME:-$HOME/.pr-reviewer}"
+mkdir -p "$home"
+
+arguments=()
+mounts=(--volume "$home:/data" --volume "$PWD:/workspace:ro" --volume pr-reviewer-cache:/cache)
+environment=()
+docker_options=()
+skills_dir=""
+run_checks=false
+
+# The last value of a variable in .env, without quotes and trailing comments.
+env_file_value() {
+    [[ -f "$home/.env" ]] || return 0
+    sed -nE "s/^[[:space:]]*(export[[:space:]]+)?$1[[:space:]]*=[[:space:]]*//p" "$home/.env" \
+        | tail -n 1 \
+        | sed -E "s/[[:space:]]+#.*$//; s/^[\"'](.*)[\"']$/\\1/"
+}
+
+# A variable from the environment, then from .env.
+setting() {
+    local value="${!1:-}"
+    printf '%s' "${value:-$(env_file_value "$1")}"
+}
+
+absolute_path() {
+    local path="${1/#\~/$HOME}"
+    [[ "$path" == /* ]] || path="$PWD/$path"
+    printf '%s' "$path"
+}
+
+# Copies arguments, making --skills-dir absolute: the container has a different working directory.
+parse_arguments() {
+    while (($#)); do
+        case "$1" in
+            --skills-dir)
+                if (($# < 2)); then
+                    arguments+=("$1")
+                    shift
+                    continue
+                fi
+                skills_dir="$(absolute_path "$2")"
+                arguments+=("$1" "$skills_dir")
+                shift 2
+                ;;
+            --skills-dir=*)
+                skills_dir="$(absolute_path "${1#--skills-dir=}")"
+                arguments+=("--skills-dir=$skills_dir")
+                shift
+                ;;
+            --run-checks)
+                run_checks=true
+                arguments+=("$1")
+                shift
+                ;;
+            *)
+                arguments+=("$1")
+                shift
+                ;;
+        esac
+    done
+}
+
+add_skills_directory() {
+    local directory="${skills_dir:-$(setting SKILLS_DIR)}"
+    [[ -n "$directory" ]] || return 0
+    directory="$(absolute_path "$directory")"
+    # A missing directory is not mounted, so Docker does not create it; the tool reports it.
+    if [[ -d "$directory" ]]; then
+        mounts+=(--volume "$directory:$directory:ro")
+    fi
+    environment+=(--env "SKILLS_DIR=$directory")
+}
+
+add_checks_environment() {
+    mounts+=(--volume pr-reviewer-gradle:/gradle)
+    if [[ "$(setting GRADLE_HOST_CACHE)" != "false" && -d "$HOME/.gradle/caches/modules-2" ]]; then
+        mounts+=(--volume "$HOME/.gradle/caches:/gradle-host-cache:ro")
+        environment+=(--env GRADLE_RO_DEP_CACHE=/gradle-host-cache)
+    fi
+    if [[ "$(setting CHECKS_DOCKER)" == "true" ]]; then
+        # Gives the container control over Docker: build scripts of the pull request get it too.
+        mounts+=(--volume /var/run/docker.sock:/var/run/docker.sock)
+        docker_options+=(--group-add 0)
+        environment+=(--env TESTCONTAINERS_HOST_OVERRIDE=host.docker.internal)
+    fi
+}
+
+add_github_token() {
+    local token="${GITHUB_TOKEN:-}"
+    if [[ -z "$token" && -z "$(env_file_value GITHUB_TOKEN)" ]] && command -v gh > /dev/null; then
+        token="$(gh auth token --hostname "${GITHUB_HOST:-github.com}" 2> /dev/null || true)"
+    fi
+    export GITHUB_TOKEN="$token"
+    environment+=(--env GITHUB_TOKEN)
+}
+
+parse_arguments "$@"
+add_skills_directory
+add_github_token
+[[ "$(setting RUN_LOCAL_CHECKS)" == "true" ]] && run_checks=true
+if [[ "$run_checks" == true ]]; then
+    image="${PR_REVIEWER_CHECKS_IMAGE:-pr-reviewer:checks}"
+    add_checks_environment
+else
+    image="${PR_REVIEWER_IMAGE:-pr-reviewer:latest}"
+fi
+
+terminal=(--interactive)
+if [[ -t 0 && -t 1 ]]; then
+    terminal+=(--tty)
+fi
+
+exec docker run --rm "${terminal[@]}" ${docker_options[@]+"${docker_options[@]}"} \
+    "${environment[@]}" "${mounts[@]}" "$image" ${arguments[@]+"${arguments[@]}"}

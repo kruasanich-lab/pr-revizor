@@ -1,0 +1,178 @@
+import json
+from collections.abc import Iterator
+from contextlib import contextmanager
+
+import pytest
+
+from ru.kruasanich.pr_reviewer.diff import parse_diff
+from ru.kruasanich.pr_reviewer.llm import LlmReply
+from ru.kruasanich.pr_reviewer.models import Finding, Severity, Verdict
+from ru.kruasanich.pr_reviewer.reviewer import (
+    RETRY_MESSAGE,
+    ReviewError,
+    ReviewParseError,
+    normalize_findings,
+    parse_review,
+    request_review,
+    verdict_for,
+)
+
+DIFF = (
+    "diff --git a/src/Service.kt b/src/Service.kt\n--- a/src/Service.kt\n+++ b/src/Service.kt\n"
+    "@@ -40,3 +40,4 @@\n a\n-b\n+c\n+d\n e\n"
+    "diff --git a/src/Old.kt b/src/Old.kt\ndeleted file mode 100644\n--- a/src/Old.kt\n+++ /dev/null\n@@ -1 +0,0 @@\n-x\n"
+    "diff --git a/img.png b/img.png\nBinary files a/img.png and b/img.png differ\n"
+)
+FILES = parse_diff(DIFF)
+
+
+def finding(**values: object) -> Finding:
+    data = {
+        "id": "X",
+        "severity": "medium",
+        "confidence": 0.9,
+        "file": "src/Service.kt",
+        "start_line": 41,
+        "end_line": 42,
+        "title": "Проблема",
+        "problem": "p",
+        "scenario": "s",
+        "recommendation": "r",
+        "rule_id": None,
+    }
+    return Finding.model_validate(data | values)
+
+
+def review_json(findings: list[Finding], verdict: str = "comment") -> str:
+    return json.dumps(
+        {"verdict": verdict, "summary": "Итог", "findings": [f.model_dump(mode="json") for f in findings]}
+    )
+
+
+class ScriptedClient:
+    model = "test-model"
+
+    def __init__(self, answers: list[str]) -> None:
+        self.answers = answers
+        self.messages: list[str] = []
+
+    @contextmanager
+    def conversation(self) -> Iterator["ScriptedClient"]:
+        yield self
+
+    def send(self, message: str) -> LlmReply:
+        self.messages.append(message)
+        return LlmReply(self.answers.pop(0), input_tokens=100, output_tokens=10, duration_ms=1500)
+
+
+def test_plain_and_fenced_json_are_parsed() -> None:
+    text = review_json([finding()])
+
+    assert parse_review(text).summary == "Итог"
+    assert parse_review(f"```json\n{text}\n```").findings[0].title == "Проблема"
+
+
+@pytest.mark.parametrize(
+    ("text", "message"),
+    [
+        ("I reviewed the code and it looks good.", "invalid JSON"),
+        ('{"verdict": "maybe", "summary": "", "findings": []}', "verdict"),
+        ('{"verdict": "approve", "summary": "", "findings": [{"id": "F1"}]}', "findings.0"),
+    ],
+)
+def test_invalid_answers_are_rejected(text: str, message: str) -> None:
+    with pytest.raises(ReviewParseError, match=message):
+        parse_review(text)
+
+
+def test_valid_answer_needs_one_message() -> None:
+    client = ScriptedClient([review_json([])])
+
+    review = request_review(client, "PROMPT")
+
+    assert client.messages == ["PROMPT"]
+    assert review.result.verdict is Verdict.COMMENT
+
+
+def test_invalid_answer_is_retried_once_in_the_same_conversation() -> None:
+    client = ScriptedClient(["not json", review_json([finding()])])
+
+    review = request_review(client, "PROMPT")
+
+    assert client.messages == ["PROMPT", RETRY_MESSAGE]
+    assert len(review.replies) == 2
+    assert len(review.result.findings) == 1
+
+
+def test_second_invalid_answer_fails_with_both_replies() -> None:
+    client = ScriptedClient(["not json", "still not json"])
+
+    with pytest.raises(ReviewError, match="after a retry: invalid JSON") as error:
+        request_review(client, "PROMPT")
+
+    assert [reply.text for reply in error.value.replies] == ["not json", "still not json"]
+
+
+@pytest.mark.parametrize(
+    ("values", "reason"),
+    [
+        ({"confidence": 0.5}, "confidence 0.50 is below MIN_CONFIDENCE 0.80"),
+        ({"file": "src/Other.kt"}, "the file is not changed by the pull request"),
+        ({"start_line": 44, "end_line": 43}, "end_line is before start_line"),
+        ({"file": "img.png"}, "the file is binary"),
+        ({"start_line": 1, "end_line": 5}, "the lines are not near any changed line"),
+        ({"start_line": 60, "end_line": 60}, "the lines are not near any changed line"),
+    ],
+)
+def test_findings_are_discarded_with_a_reason(values: dict[str, object], reason: str) -> None:
+    kept, discarded = normalize_findings([finding(**values)], FILES, 0.8)
+
+    assert kept == []
+    assert [item.reason for item in discarded] == [reason]
+
+
+@pytest.mark.parametrize(
+    "values",
+    [
+        {},
+        {"start_line": 36, "end_line": 37},
+        {"start_line": 46, "end_line": 46},
+        {"start_line": 1, "end_line": 100},
+        {"file": "src/Old.kt", "start_line": 1, "end_line": 1},
+        {"confidence": 0.8},
+    ],
+)
+def test_findings_near_changes_are_kept(values: dict[str, object]) -> None:
+    kept, discarded = normalize_findings([finding(**values)], FILES, 0.8)
+
+    assert len(kept) == 1
+    assert discarded == []
+
+
+def test_kept_findings_are_sorted_by_severity_and_renumbered() -> None:
+    findings = [
+        finding(id="A", severity="low", start_line=43, end_line=43),
+        finding(id="B", severity="high", start_line=42, end_line=42),
+        finding(id="C", severity="low", start_line=40, end_line=40),
+    ]
+
+    kept, _ = normalize_findings(findings, FILES, 0.8)
+
+    assert [(item.id, item.severity, item.start_line) for item in kept] == [
+        ("F1", Severity.HIGH, 42),
+        ("F2", Severity.LOW, 40),
+        ("F3", Severity.LOW, 43),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("severities", "expected"),
+    [
+        ([], Verdict.APPROVE),
+        (["low", "medium"], Verdict.COMMENT),
+        (["low", "high"], Verdict.REQUEST_CHANGES),
+        (["blocker"], Verdict.REQUEST_CHANGES),
+    ],
+)
+def test_verdict_follows_kept_findings(severities: list[str], expected: Verdict) -> None:
+    assert verdict_for([finding(severity=severity) for severity in severities]) is expected
