@@ -20,6 +20,7 @@ from ru.kruasanich.pr_reviewer.llm import LlmReply
 from ru.kruasanich.pr_reviewer.models import DiffSource, PullRequestInfo, ReviewEvent
 from ru.kruasanich.pr_reviewer.pull_requests import LoadedPullRequest
 from ru.kruasanich.pr_reviewer.targets import PullRequestTarget
+from ru.kruasanich.pr_reviewer.threads import ReviewThread
 
 runner = CliRunner()
 
@@ -702,6 +703,135 @@ def test_recheck_of_an_unchanged_branch_reports_that_there_is_nothing_to_check(
     assert result.exit_code == 1
     assert "there are no new commits to check" in result.output
     assert fake_llm.prompts == []
+
+
+class StubThreadClient:
+    threads_of: ClassVar[list[ReviewThread]] = []
+    replies: ClassVar[list[tuple[str, str]]] = []
+    resolved: ClassVar[list[str]] = []
+
+    def __init__(self, settings: Settings, *_: object) -> None:
+        self.settings = settings
+
+    def threads(self, target: PullRequestTarget) -> tuple[ReviewThread, ...]:
+        return tuple(StubThreadClient.threads_of)
+
+    def reply(self, target: PullRequestTarget, thread_id: str, body: str) -> None:
+        StubThreadClient.replies.append((thread_id, body))
+
+    def resolve(self, target: PullRequestTarget, thread_id: str) -> None:
+        StubThreadClient.resolved.append(thread_id)
+
+
+@pytest.fixture
+def stub_threads(monkeypatch: pytest.MonkeyPatch) -> type[StubThreadClient]:
+    StubThreadClient.threads_of = []
+    StubThreadClient.replies = []
+    StubThreadClient.resolved = []
+    monkeypatch.setattr(pipeline, "ThreadClient", StubThreadClient)
+    return StubThreadClient
+
+
+def own_thread(identifier: str, head_sha: str, line: int = 1, resolved: bool = False) -> ReviewThread:
+    marker = inline_marker(PullRequestTarget("ventrago/dap-pay", 592), head_sha, "src/A.kt", line)
+    return ReviewThread(identifier, resolved, False, "src/A.kt", line, f"{marker}\n**[high] Потеря данных**")
+
+
+def test_publishing_a_follow_up_answers_and_resolves_the_thread_of_a_fixed_finding(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fake_llm: type[FakeLlmClient],
+    stub_publisher: type[StubPublisher],
+    stub_threads: type[StubThreadClient],
+) -> None:
+    directory = tmp_path / "reports" / "ventrago" / "dap-pay" / "pr-592"
+    save_review(directory, "a" * 40, FINDING)
+    (directory / "diff.patch").write_text(DIFF, encoding="utf-8")
+    stub_loader(monkeypatch, DIFF)
+    StubGitCache.delta = NEW_COMMITS_DIFF
+    stub_threads.threads_of = [own_thread("T1", "a" * 40)]
+    fake_llm.answers = [follow_up_answer({"id": "F1", "state": "fixed", "evidence": "строка 2 добавляет guard"})]
+
+    result = runner.invoke(cli.app, ["recheck", "592", "--repo", "ventrago/dap-pay", "--publish", "--yes"])
+
+    assert result.exit_code == 0, result.output
+    assert stub_threads.resolved == ["T1"]
+    thread_id, body = stub_threads.replies[0]
+    assert (thread_id, body) == ("T1", "Закрыто в `bbbbbbbbbbbb`: строка 2 добавляет guard")
+    review_body, comments = stub_publisher.reviews[0]
+    assert comments == []
+    assert "Закрыто новыми коммитами (1)" in review_body
+    assert "Threads       1 answered and resolved" in result.output
+
+
+def test_a_thread_resolved_before_the_run_is_left_alone(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fake_llm: type[FakeLlmClient],
+    stub_publisher: type[StubPublisher],
+    stub_threads: type[StubThreadClient],
+) -> None:
+    directory = tmp_path / "reports" / "ventrago" / "dap-pay" / "pr-592"
+    save_review(directory, "a" * 40, FINDING)
+    (directory / "diff.patch").write_text(DIFF, encoding="utf-8")
+    stub_loader(monkeypatch, DIFF)
+    StubGitCache.delta = NEW_COMMITS_DIFF
+    stub_threads.threads_of = [own_thread("T1", "a" * 40, resolved=True)]
+    fake_llm.answers = [follow_up_answer({"id": "F1", "state": "fixed", "evidence": "закрыто"})]
+
+    result = runner.invoke(cli.app, ["recheck", "592", "--repo", "ventrago/dap-pay", "--publish", "--yes"])
+
+    assert result.exit_code == 0, result.output
+    assert (stub_threads.replies, stub_threads.resolved) == ([], [])
+    assert "1 threads were resolved before this run" in result.output
+
+
+def test_an_open_finding_keeps_its_thread_and_lands_in_the_follow_up_body(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fake_llm: type[FakeLlmClient],
+    stub_publisher: type[StubPublisher],
+    stub_threads: type[StubThreadClient],
+) -> None:
+    directory = tmp_path / "reports" / "ventrago" / "dap-pay" / "pr-592"
+    save_review(directory, "a" * 40, FINDING)
+    (directory / "diff.patch").write_text(DIFF, encoding="utf-8")
+    stub_loader(monkeypatch, DIFF)
+    StubGitCache.delta = NEW_COMMITS_DIFF
+    stub_threads.threads_of = [own_thread("T1", "a" * 40)]
+    fake_llm.answers = [follow_up_answer({"id": "F1", "state": "open", "evidence": "код не тронут"})]
+
+    result = runner.invoke(
+        cli.app, ["recheck", "592", "--repo", "ventrago/dap-pay", "--publish", "--event", "auto", "--yes"]
+    )
+
+    assert result.exit_code == 0, result.output
+    assert (stub_threads.replies, stub_threads.resolved) == ([], [])
+    review_body, _ = stub_publisher.reviews[0]
+    assert "Остаётся открытым (1)" in review_body
+    # A high finding that is still open keeps the merge blocked.
+    assert stub_publisher.events == [ReviewEvent.REQUEST_CHANGES]
+
+
+def test_nothing_is_published_by_a_recheck_without_the_flag(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fake_llm: type[FakeLlmClient],
+    stub_publisher: type[StubPublisher],
+    stub_threads: type[StubThreadClient],
+) -> None:
+    directory = tmp_path / "reports" / "ventrago" / "dap-pay" / "pr-592"
+    save_review(directory, "a" * 40, FINDING)
+    (directory / "diff.patch").write_text(DIFF, encoding="utf-8")
+    stub_loader(monkeypatch, DIFF)
+    StubGitCache.delta = NEW_COMMITS_DIFF
+    stub_threads.threads_of = [own_thread("T1", "a" * 40)]
+    fake_llm.answers = [follow_up_answer({"id": "F1", "state": "fixed", "evidence": "закрыто"})]
+
+    result = runner.invoke(cli.app, ["recheck", "592", "--repo", "ventrago/dap-pay", "--yes"])
+
+    assert result.exit_code == 0, result.output
+    assert (stub_threads.replies, stub_threads.resolved, stub_publisher.reviews) == ([], [], [])
 
 
 def test_recheck_without_a_saved_review_fails(monkeypatch: pytest.MonkeyPatch, fake_llm: type[FakeLlmClient]) -> None:

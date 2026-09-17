@@ -141,7 +141,7 @@ Command line options win over environment variables, which win over `.env`.
 | `pr-reviewer doctor [--skills-dir DIR] [--skill NAME]... [--model ID] [--model-param NAME=VALUE]... [--run-checks]` | Check Python, Git, GitHub CLI and its authentication, the `.env` file, the Cursor key and model, the skills, the current repository and `./gradlew`; with `--run-checks` also the JDKs and the Docker socket |
 | `pr-reviewer context <number or URL> [options]` | Build the review context without calling the LLM |
 | `pr-reviewer review <number or URL> [options]` | Review the pull request with the LLM and save the reports; nothing is published |
-| `pr-reviewer recheck <number or URL> [options]` | Re-check the saved review against the commits pushed since it; nothing is published |
+| `pr-reviewer recheck <number or URL> [options] [--publish] [--event EVENT]` | Re-check the saved review against the commits pushed since it; with `--publish`, answer and resolve the threads of fixed findings |
 | `pr-reviewer publish <number or URL> [--repo] [--yes] [--inline] [--event EVENT]` | Publish the review saved by an earlier run, without asking the model again |
 
 `context` and `review` options:
@@ -296,6 +296,17 @@ When the author says "fixed", `pr-reviewer recheck <pr>` judges that claim again
   the code. A finding the answer says nothing about stays open: silence does not close a thread.
 - New findings are reported only for defects the new commits introduced, and they are checked
   against the diff of those commits, so a pre-existing issue cannot arrive as a new one.
+
+With `--publish` (and a confirmation) the round is carried back to GitHub:
+
+- Every fixed finding gets a reply in its own thread saying what was verified and at which
+  revision, and the thread is then resolved. Only threads this tool opened are touched: they are
+  found by the marker of the comment it left, so a thread of a colleague is never closed.
+- A thread that was already resolved is left alone, which also makes a repeated run harmless.
+- Findings that stay open keep their threads open and are listed in the follow-up review, together
+  with what was closed and with the findings the new commits introduced.
+- `--event auto` fits this round: it requests changes while a blocker or a high finding is open,
+  comments while something smaller is, and leaves approving to a person.
 
 ### How the review is checked
 

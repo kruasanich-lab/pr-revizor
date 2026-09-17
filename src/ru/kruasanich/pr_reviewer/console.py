@@ -11,7 +11,14 @@ import typer
 from .config import Settings
 from .doctor import CheckResult, Status
 from .models import DiffSource, FileStatus, FindingState, ReviewReport, Severity, TokenCounts
-from .pipeline import Confirm, FollowUpOutcome, InlinePublication, PreparedReview, ReviewOutcome
+from .pipeline import (
+    Confirm,
+    FollowUpOutcome,
+    FollowUpPublication,
+    InlinePublication,
+    PreparedReview,
+    ReviewOutcome,
+)
 from .report import location
 
 _LABEL_WIDTH = 14
@@ -93,6 +100,20 @@ def print_follow_up(outcome: FollowUpOutcome) -> None:
             *(("Saved", str(path)) for path in outcome.saved),
         ]
     )
+
+
+def print_follow_up_publication(publication: FollowUpPublication) -> None:
+    rows = [("Threads", f"{len(publication.closed)} answered and resolved")]
+    if publication.already_resolved:
+        rows.append(("Already", f"{len(publication.already_resolved)} threads were resolved before this run"))
+    if publication.unmatched:
+        rows.append(("No thread", f"{len(publication.unmatched)} fixed findings were never published on a line"))
+    rows += [
+        ("New", f"{len(publication.new_comments)} comments on lines"),
+        ("Event", publication.review.event.api_value),
+        ("Published", publication.review.url),
+    ]
+    _print_rows(rows)
 
 
 def print_comment(body: str) -> None:

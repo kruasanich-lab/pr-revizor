@@ -8,7 +8,7 @@ from pathlib import Path
 
 from .anchors import anchor_of
 from .checks import ChecksReport, GradleChecks
-from .comments import CommentPublisher, InlineComment, PublishedComment, PublishedReview
+from .comments import CommentPublisher, InlineComment, PublishedComment, PublishedReview, inline_marker
 from .config import Settings
 from .context_builder import ReviewContext, build_context
 from .diff import FileDiff, parse_diff
@@ -20,7 +20,7 @@ from .follow_up import (
     request_follow_up,
 )
 from .llm import LlmClient, LlmReply
-from .models import DiffSource, Finding, FollowUpReport, ReviewEvent, ReviewReport
+from .models import CheckedFinding, DiffSource, Finding, FindingState, FollowUpReport, ReviewEvent, ReviewReport
 from .process import run_command
 from .pull_requests import LoadedPullRequest, PullRequestLoader
 from .report import (
@@ -30,15 +30,18 @@ from .report import (
     load_diff,
     load_report,
     render_follow_up_markdown,
+    render_follow_up_review_body,
     render_inline_comment,
     render_markdown,
     render_review_body,
+    render_thread_reply,
     report_directory,
     write_report_file,
 )
 from .reviewer import ReviewError, build_report, request_review
 from .skills import Skill, load_skills
 from .targets import PullRequestTarget, resolve_target
+from .threads import ReviewThread, ThreadClient
 
 type Confirm = Callable[[str], bool]
 type Notify = Callable[[str], None]
@@ -95,6 +98,28 @@ class InlinePublication:
 class ReviewOutcome:
     report: ReviewReport
     saved: tuple[Path, ...]
+
+
+@dataclass(frozen=True)
+class _PreparedComments:
+    comments: list[InlineComment]
+    posted: tuple[Finding, ...]
+    skipped: tuple[Finding, ...]
+    """Already published for this revision by an earlier run."""
+    unanchored: tuple[Finding, ...]
+
+
+@dataclass(frozen=True)
+class FollowUpPublication:
+    """What the follow-up round did to the threads of the earlier review."""
+
+    review: PublishedReview
+    closed: tuple[CheckedFinding, ...]
+    """Answered and resolved by this run."""
+    already_resolved: tuple[CheckedFinding, ...]
+    unmatched: tuple[CheckedFinding, ...]
+    """Fixed, but no thread of this tool holds them: the earlier review was not published on lines."""
+    new_comments: tuple[Finding, ...]
 
 
 @dataclass(frozen=True)
@@ -198,27 +223,79 @@ class ReviewPipeline:
     ) -> InlinePublication:
         """Publish the findings as comments on lines; findings already published again are left alone."""
         publisher = CommentPublisher(self.settings)
-        published = publisher.published_inline_markers(target)
+        prepared = self._inline_comments(publisher, target, report.head_sha, report.findings, files)
+        if not prepared.comments and not prepared.unanchored:
+            return InlinePublication(None, (), prepared.skipped, ())
+        body = render_review_body(report, target, prepared.unanchored, self.settings.review_language)
+        review = publisher.publish_review(
+            target, report.head_sha, body, prepared.comments, event.for_verdict(report.verdict)
+        )
+        return InlinePublication(review, prepared.posted, prepared.skipped, prepared.unanchored)
+
+    def publish_follow_up(
+        self,
+        target: PullRequestTarget,
+        report: FollowUpReport,
+        new_commits: Sequence[FileDiff],
+        previous_files: Sequence[FileDiff],
+        event: ReviewEvent = ReviewEvent.COMMENT,
+    ) -> FollowUpPublication:
+        """Answer and resolve the threads of fixed findings, then post one review for the rest.
+
+        Only threads this tool opened are touched, and a thread is answered before it is resolved,
+        so a repeated run finds it resolved and leaves it alone.
+        """
+        client = ThreadClient(self.settings)
+        threads = client.threads(target)
+        closed: list[CheckedFinding] = []
+        already: list[CheckedFinding] = []
+        unmatched: list[CheckedFinding] = []
+        for item in report.checked:
+            if item.state is not FindingState.FIXED:
+                continue
+            thread = _thread_of(item.finding, target, report.previous_head_sha, previous_files, threads)
+            if thread is None:
+                unmatched.append(item)
+            elif thread.is_resolved:
+                already.append(item)
+            else:
+                reply = render_thread_reply(item, report.head_sha, self.settings.review_language)
+                client.reply(target, thread.id, reply)
+                client.resolve(target, thread.id)
+                closed.append(item)
+        publisher = CommentPublisher(self.settings)
+        prepared = self._inline_comments(publisher, target, report.head_sha, report.new_findings, new_commits)
+        body = render_follow_up_review_body(report, target, prepared.unanchored, self.settings.review_language)
+        review = publisher.publish_review(
+            target, report.head_sha, body, prepared.comments, event.for_verdict(report.verdict)
+        )
+        return FollowUpPublication(review, tuple(closed), tuple(already), tuple(unmatched), prepared.posted)
+
+    def _inline_comments(
+        self,
+        publisher: CommentPublisher,
+        target: PullRequestTarget,
+        head_sha: str,
+        findings: Sequence[Finding],
+        files: Sequence[FileDiff],
+    ) -> _PreparedComments:
+        published = publisher.published_inline_markers(target) if findings else set()
         comments: list[InlineComment] = []
         posted: list[Finding] = []
         skipped: list[Finding] = []
         unanchored: list[Finding] = []
-        for finding in report.findings:
+        for finding in findings:
             anchor = anchor_of(finding, files)
             if anchor is None:
                 unanchored.append(finding)
                 continue
-            body = render_inline_comment(finding, target, report.head_sha, anchor, self.settings.review_language)
+            body = render_inline_comment(finding, target, head_sha, anchor, self.settings.review_language)
             if body.splitlines()[0] in published:
                 skipped.append(finding)
                 continue
             comments.append(InlineComment(anchor.path, anchor.line, body, anchor.start_line))
             posted.append(finding)
-        if not comments and not unanchored:
-            return InlinePublication(None, (), tuple(skipped), ())
-        body = render_review_body(report, target, unanchored, self.settings.review_language)
-        review = publisher.publish_review(target, report.head_sha, body, comments, event.for_verdict(report.verdict))
-        return InlinePublication(review, tuple(posted), tuple(skipped), tuple(unanchored))
+        return _PreparedComments(comments, tuple(posted), tuple(skipped), tuple(unanchored))
 
     def _skills(self) -> tuple[Skill, ...]:
         if self.settings.skills_dir is None:
@@ -250,6 +327,21 @@ class ReviewPipeline:
     def _save(self, target: PullRequestTarget, files: Mapping[str, str]) -> tuple[Path, ...]:
         directory = report_directory(self.settings.reports_dir, target)
         return tuple(write_report_file(directory, name, content) for name, content in files.items())
+
+
+def _thread_of(
+    finding: Finding,
+    target: PullRequestTarget,
+    previous_head_sha: str,
+    previous_files: Sequence[FileDiff],
+    threads: Sequence[ReviewThread],
+) -> ReviewThread | None:
+    """The thread the earlier finding was published in, found by the marker of its comment."""
+    anchor = anchor_of(finding, previous_files)
+    if anchor is None:
+        return None
+    marker = inline_marker(target, previous_head_sha, anchor.path, anchor.line)
+    return next((thread for thread in threads if thread.carries(marker)), None)
 
 
 def _preparation_files(

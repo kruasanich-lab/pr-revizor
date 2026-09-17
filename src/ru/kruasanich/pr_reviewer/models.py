@@ -240,3 +240,12 @@ class FollowUpReport(BaseModel):
     @property
     def open_findings(self) -> list[CheckedFinding]:
         return [checked for checked in self.checked if checked.state is not FindingState.FIXED]
+
+    @property
+    def verdict(self) -> Verdict:
+        """What the re-check means for the merge; an unfixed blocker still blocks it."""
+        serious = (Severity.BLOCKER, Severity.HIGH)
+        remaining = [checked.finding for checked in self.open_findings]
+        if any(finding.severity in serious for finding in [*remaining, *self.new_findings]):
+            return Verdict.REQUEST_CHANGES
+        return Verdict.COMMENT if remaining or self.new_findings else Verdict.APPROVE

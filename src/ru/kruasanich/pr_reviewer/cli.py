@@ -15,8 +15,8 @@ from .diff import FileDiff
 from .doctor import Doctor, Status
 from .errors import ReviewerError
 from .llm.cursor_client import CursorClient
-from .models import ReviewEvent, ReviewReport
-from .pipeline import ReviewPipeline
+from .models import FindingState, ReviewEvent, ReviewReport
+from .pipeline import FollowUpOutcome, ReviewPipeline
 from .pull_requests import PullRequestLoader
 from .report import render_comment
 from .targets import PullRequestTarget
@@ -75,6 +75,13 @@ InlineOption = Annotated[
 PublishInlineOption = Annotated[
     bool,
     typer.Option("--publish-inline", help="Publish the findings as comments on the lines, after a confirmation."),
+]
+PublishFollowUpOption = Annotated[
+    bool,
+    typer.Option(
+        "--publish",
+        help="Answer and resolve the threads of fixed findings and post the follow-up review, after a confirmation.",
+    ),
 ]
 EventOption = Annotated[
     ReviewEvent | None,
@@ -207,9 +214,11 @@ def recheck(
     max_context_chars: MaxContextCharsOption = None,
     model: ModelOption = None,
     model_param: ModelParamOption = None,
+    publish: PublishFollowUpOption = False,
+    event: EventOption = None,
     yes: YesOption = False,
 ) -> None:
-    """Re-check the saved review against the commits pushed since it. Nothing is published."""
+    """Re-check the saved review against the commits pushed since it. Publishing needs --publish."""
     with _expected_failures():
         settings = _settings(
             ctx,
@@ -219,11 +228,15 @@ def recheck(
             MAX_CONTEXT_CHARS=max_context_chars,
             CURSOR_MODEL=model,
             CURSOR_MODEL_PARAMS=model_param,
+            REVIEW_EVENT=event,
         )
         client = CursorClient.from_settings(settings)
         pipeline = _pipeline(settings, yes)
-        outcome = pipeline.recheck(pipeline.resolve(pull_request, repo), client)
+        target = pipeline.resolve(pull_request, repo)
+        outcome = pipeline.recheck(target, client)
         console.print_follow_up(outcome)
+        if publish:
+            _publish_follow_up(pipeline, target, outcome, assume_yes=yes, event=settings.review_event)
 
 
 @app.command()
@@ -282,6 +295,27 @@ def _publish_inline(
         console.notify("Nothing was published.")
         return
     console.print_inline(pipeline.publish_inline(target, report, files, event))
+
+
+def _publish_follow_up(
+    pipeline: ReviewPipeline,
+    target: PullRequestTarget,
+    outcome: FollowUpOutcome,
+    assume_yes: bool,
+    event: ReviewEvent,
+) -> None:
+    report = outcome.report
+    closing = sum(1 for checked in report.checked if checked.state is FindingState.FIXED)
+    submitted = event.for_verdict(report.verdict)
+    question = (
+        f"Close {closing} threads of {target} and post the follow-up review "
+        f"with {len(report.new_findings)} new findings, {submitted.consequence}?"
+    )
+    if not console.confirmation(assume_yes)(question):
+        console.notify("Nothing was published.")
+        return
+    publication = pipeline.publish_follow_up(target, report, outcome.new_commits, pipeline.saved_diff(target), event)
+    console.print_follow_up_publication(publication)
 
 
 def _context_overrides(

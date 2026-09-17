@@ -36,7 +36,11 @@
     "evidence": "Checked",
     "new_findings": "Findings introduced by the new commits",
     "no_new_findings": "The new commits introduce no new findings.",
-    "follow_up_footer": "pr-reviewer, model {model}, revisions `{previous}`..`{head}`, {generated}."
+    "follow_up_footer": "pr-reviewer, model {model}, revisions `{previous}`..`{head}`, {generated}.",
+    "closed_in": "Closed in `{head}`:",
+    "follow_up_heading": "Follow-up round by pr-reviewer",
+    "closed": "Closed by the new commits",
+    "still_open": "Still open"
   },
   "Russian": {
     "review_of": "Ревью",
@@ -75,6 +79,10 @@
     "evidence": "Проверено",
     "new_findings": "Замечания на новые коммиты",
     "no_new_findings": "Новые коммиты новых дефектов не внесли.",
-    "follow_up_footer": "pr-reviewer, модель {model}, ревизии `{previous}`..`{head}`, {generated}."
+    "follow_up_footer": "pr-reviewer, модель {model}, ревизии `{previous}`..`{head}`, {generated}.",
+    "closed_in": "Закрыто в `{head}`:",
+    "follow_up_heading": "Повторная проверка от pr-reviewer",
+    "closed": "Закрыто новыми коммитами",
+    "still_open": "Остаётся открытым"
   }
 }

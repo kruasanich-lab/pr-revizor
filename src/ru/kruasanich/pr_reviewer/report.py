@@ -17,7 +17,7 @@ from .checks import ChecksReport
 from .comments import COMMENT_LIMIT, inline_marker, marker, revision_marker
 from .diff import FileDiff, parse_diff
 from .errors import ReviewerError
-from .models import DiscardedFinding, Finding, FindingState, FollowUpReport, ReviewReport
+from .models import CheckedFinding, DiscardedFinding, Finding, FindingState, FollowUpReport, ReviewReport
 from .targets import PullRequestTarget
 
 DEFAULT_LANGUAGE = "English"
@@ -110,6 +110,54 @@ def render_review_body(
             lines += [f"- [{finding.severity}] `{location(finding)}` {finding.title}: {finding.problem.strip()}"]
     lines += ["", *_coverage(report, label), _footer(report, label)]
     return "\n".join(lines)
+
+
+def render_thread_reply(checked: CheckedFinding, head_sha: str, language: str = DEFAULT_LANGUAGE) -> str:
+    """The reply that closes a thread: what was verified, at which revision."""
+    label = labels(language)
+    return f"{label['closed_in'].format(head=head_sha[:12])} {checked.evidence.strip()}"
+
+
+def render_follow_up_review_body(
+    report: FollowUpReport,
+    target: PullRequestTarget,
+    unanchored: Sequence[Finding],
+    language: str = DEFAULT_LANGUAGE,
+) -> str:
+    """The review of a follow-up round: what was closed, what stays open, what the fix introduced."""
+    label = labels(language)
+    lines = [
+        marker(target),
+        revision_marker(report.head_sha),
+        "",
+        f"## {label['follow_up_heading']}: {report.verdict}",
+        "",
+        report.summary.strip() or label["empty"],
+    ]
+    closed = [checked for checked in report.checked if checked.state is FindingState.FIXED]
+    if closed:
+        lines += ["", f"### {label['closed']} ({len(closed)})", ""]
+        lines += [f"- {item.finding.id} {item.finding.title}: {item.evidence.strip()}" for item in closed]
+    if report.open_findings:
+        lines += ["", f"### {label['still_open']} ({len(report.open_findings)})", ""]
+        lines += [
+            f"- {item.finding.id} [{item.finding.severity}] `{location(item.finding)}` "
+            f"{item.finding.title}: {item.evidence.strip()}"
+            for item in report.open_findings
+        ]
+    if unanchored:
+        lines += ["", f"### {label['new_findings']} ({len(unanchored)})", ""]
+        lines += [
+            f"- [{finding.severity}] `{location(finding)}` {finding.title}: {finding.problem.strip()}"
+            for finding in unanchored
+        ]
+    footer = label["follow_up_footer"].format(
+        model=report.model,
+        previous=report.previous_head_sha[:12],
+        head=report.head_sha[:12],
+        generated=f"{report.generated_at:%Y-%m-%d %H:%M UTC}",
+    )
+    return "\n".join([*lines, "", f"_{footer}_"])
 
 
 def checks_summary(checks: ChecksReport | None) -> str:

@@ -262,6 +262,13 @@ Beyond the specification: a review that cannot be re-checked leaves the whole se
   from arriving as "introduced by the fix". They are numbered N1, N2 to separate them from the
   earlier F1, F2.
 - An unchanged head stops the run before the model is called.
+- `recheck --publish` carries the round back: a reply in the thread of every fixed finding, then
+  resolving it, then one review with what is still open and what the fix introduced. Threads are
+  matched by the marker of the comment of this tool at the previous revision, read through the
+  GraphQL API (`reviewThreads`), which is the only API that exposes them. Replying before resolving
+  makes a repeated run harmless, because a resolved thread is skipped.
+- The verdict of the round follows the findings that remain: an open blocker or high finding keeps
+  `--event auto` at `request-changes`.
 
 ## A16. Code quality
 
