@@ -15,7 +15,7 @@ from .diff import FileDiff
 from .doctor import Doctor, Status
 from .errors import ReviewerError
 from .llm.cursor_client import CursorClient
-from .models import ReviewReport
+from .models import ReviewEvent, ReviewReport
 from .pipeline import ReviewPipeline
 from .pull_requests import PullRequestLoader
 from .report import render_comment
@@ -75,6 +75,14 @@ InlineOption = Annotated[
 PublishInlineOption = Annotated[
     bool,
     typer.Option("--publish-inline", help="Publish the findings as comments on the lines, after a confirmation."),
+]
+EventOption = Annotated[
+    ReviewEvent | None,
+    typer.Option(
+        "--event",
+        help="How to submit the review on the lines: comment, request-changes, approve, "
+        "or auto to follow the verdict. Overrides REVIEW_EVENT.",
+    ),
 ]
 EnvFileOption = Annotated[
     Path | None,
@@ -153,6 +161,7 @@ def review(
     model_param: ModelParamOption = None,
     publish_comment: PublishCommentOption = False,
     publish_inline: PublishInlineOption = False,
+    event: EventOption = None,
     no_verify: NoVerifyOption = False,
 ) -> None:
     """Review a pull request with the LLM and save the reports. Publishing needs --publish-comment."""
@@ -162,6 +171,7 @@ def review(
             **_context_overrides(skills_dir, skill, max_diff_chars, max_context_chars, run_checks, check_task),
             CURSOR_MODEL=model,
             CURSOR_MODEL_PARAMS=model_param,
+            REVIEW_EVENT=event,
             VERIFY_FINDINGS=False if no_verify else None,
         )
         client = CursorClient.from_settings(settings)
@@ -176,7 +186,14 @@ def review(
         if publish_comment:
             _publish(pipeline, prepared.target, outcome.report, assume_yes=yes, language=settings.review_language)
         if publish_inline:
-            _publish_inline(pipeline, prepared.target, outcome.report, list(prepared.loaded.files), assume_yes=yes)
+            _publish_inline(
+                pipeline,
+                prepared.target,
+                outcome.report,
+                list(prepared.loaded.files),
+                assume_yes=yes,
+                event=settings.review_event,
+            )
 
 
 @app.command()
@@ -186,15 +203,18 @@ def publish(
     repo: RepoOption = None,
     yes: YesOption = False,
     inline: InlineOption = False,
+    event: EventOption = None,
 ) -> None:
     """Publish the review saved by an earlier run, without asking the model again."""
     with _expected_failures():
-        settings = _settings(ctx)
+        settings = _settings(ctx, REVIEW_EVENT=event)
         pipeline = _pipeline(settings, yes)
         target = pipeline.resolve(pull_request, repo)
         report = pipeline.saved_report(target)
         if inline:
-            _publish_inline(pipeline, target, report, pipeline.saved_diff(target), assume_yes=yes)
+            _publish_inline(
+                pipeline, target, report, pipeline.saved_diff(target), assume_yes=yes, event=settings.review_event
+            )
             return
         _publish(pipeline, target, report, assume_yes=yes, language=settings.review_language)
 
@@ -221,15 +241,17 @@ def _publish_inline(
     report: ReviewReport,
     files: Sequence[FileDiff],
     assume_yes: bool,
+    event: ReviewEvent,
 ) -> None:
     if not report.findings:
         console.notify("There are no findings to publish on lines.")
         return
-    question = f"Publish {len(report.findings)} findings as comments on the lines of {target}?"
+    submitted = event.for_verdict(report.verdict)
+    question = f"Publish {len(report.findings)} findings on the lines of {target}, {submitted.consequence}?"
     if not console.confirmation(assume_yes)(question):
         console.notify("Nothing was published.")
         return
-    console.print_inline(pipeline.publish_inline(target, report, files))
+    console.print_inline(pipeline.publish_inline(target, report, files, event))
 
 
 def _context_overrides(

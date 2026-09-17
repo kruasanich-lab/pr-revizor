@@ -237,9 +237,10 @@ hardening items of Stage 9 still apply.
 
 ## A14. Stage 10: comments on the lines
 
-- `--publish-inline` posts one review (`POST /repos/{owner}/{name}/pulls/{number}/reviews`) with
-  `event: COMMENT` and a comment per finding. Approving, requesting changes and merging stay
-  unimplemented.
+- `--publish-inline` posts one review (`POST /repos/{owner}/{name}/pulls/{number}/reviews`) with a
+  comment per finding. The event is `REVIEW_EVENT` (`--event`): a comment by default,
+  `request-changes`, `approve`, or `auto`, which takes the event from the verdict but never
+  approves; only an explicit `--event approve` approves. Merging stays unimplemented.
 - GitHub takes a comment only on a line of the diff, so a finding is snapped to the nearest added
   or context line of its file; a range is kept only when both ends are in the same hunk. A file
   without such lines (deleted, binary) keeps its finding in the body of the review.

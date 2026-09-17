@@ -16,7 +16,7 @@ from ru.kruasanich.pr_reviewer.doctor import CheckResult, Status
 from ru.kruasanich.pr_reviewer.github_client import PullRequestNotFoundError
 from ru.kruasanich.pr_reviewer.gradle_output import CheckStatus
 from ru.kruasanich.pr_reviewer.llm import LlmReply
-from ru.kruasanich.pr_reviewer.models import DiffSource, PullRequestInfo
+from ru.kruasanich.pr_reviewer.models import DiffSource, PullRequestInfo, ReviewEvent
 from ru.kruasanich.pr_reviewer.pull_requests import LoadedPullRequest
 from ru.kruasanich.pr_reviewer.targets import PullRequestTarget
 
@@ -487,6 +487,7 @@ def test_checks_of_a_fork_run_with_yes(monkeypatch: pytest.MonkeyPatch, stub_che
 class StubPublisher:
     published: ClassVar[list[tuple[str, str]]] = []
     reviews: ClassVar[list[tuple[str, list[InlineComment]]]] = []
+    events: ClassVar[list[ReviewEvent]] = []
     markers: ClassVar[set[str]] = set()
     updated = False
 
@@ -499,11 +500,17 @@ class StubPublisher:
         return PublishedComment(url, updated=StubPublisher.updated)
 
     def publish_review(
-        self, target: PullRequestTarget, head_sha: str, body: str, comments: Sequence[InlineComment]
+        self,
+        target: PullRequestTarget,
+        head_sha: str,
+        body: str,
+        comments: Sequence[InlineComment],
+        event: ReviewEvent = ReviewEvent.COMMENT,
     ) -> PublishedReview:
         StubPublisher.reviews.append((body, list(comments)))
+        StubPublisher.events.append(event)
         url = f"https://github.com/{target.repository}/pull/{target.number}#pullrequestreview-1"
-        return PublishedReview(url, len(comments))
+        return PublishedReview(url, len(comments), event)
 
     def published_inline_markers(self, target: PullRequestTarget) -> set[str]:
         return StubPublisher.markers
@@ -513,6 +520,7 @@ class StubPublisher:
 def stub_publisher(monkeypatch: pytest.MonkeyPatch) -> type[StubPublisher]:
     StubPublisher.published = []
     StubPublisher.reviews = []
+    StubPublisher.events = []
     StubPublisher.markers = set()
     StubPublisher.updated = False
     monkeypatch.setattr(pipeline, "CommentPublisher", StubPublisher)
@@ -628,6 +636,48 @@ def test_findings_are_published_on_their_lines(
     assert body.startswith("<!-- pr-reviewer: ventrago/dap-pay#592 -->")
     assert "Inline        1 on lines" in result.output
     assert "#pullrequestreview-1" in result.output
+
+
+def test_the_event_option_reaches_the_review_and_the_question(
+    monkeypatch: pytest.MonkeyPatch, fake_llm: type[FakeLlmClient], stub_publisher: type[StubPublisher]
+) -> None:
+    stub_loader(monkeypatch, DIFF)
+    fake_llm.answers = [answer(FINDING)]
+
+    command = ["review", "592", "--repo", "ventrago/dap-pay", "--publish-inline", "--event", "request-changes"]
+    result = runner.invoke(cli.app, [*command, "--yes"])
+
+    assert result.exit_code == 0, result.output
+    assert stub_publisher.events == [ReviewEvent.REQUEST_CHANGES]
+    assert "Event         REQUEST_CHANGES" in result.output
+
+
+def test_the_question_names_what_the_event_does(
+    monkeypatch: pytest.MonkeyPatch, fake_llm: type[FakeLlmClient], stub_publisher: type[StubPublisher]
+) -> None:
+    """Requesting changes blocks the merge and overrides earlier approvals; the question says so."""
+    stub_loader(monkeypatch, DIFF)
+    fake_llm.answers = [answer(FINDING)]
+
+    command = ["review", "592", "--repo", "ventrago/dap-pay", "--publish-inline", "--event", "request-changes"]
+    result = runner.invoke(cli.app, command)
+
+    assert result.exit_code == 0, result.output
+    assert "requesting changes, which blocks the merge" in result.output
+    assert stub_publisher.events == []
+
+
+def test_auto_takes_the_event_from_the_verdict(
+    monkeypatch: pytest.MonkeyPatch, fake_llm: type[FakeLlmClient], stub_publisher: type[StubPublisher]
+) -> None:
+    stub_loader(monkeypatch, DIFF)
+    fake_llm.answers = [answer(FINDING, verdict="request_changes")]
+
+    command = ["review", "592", "--repo", "ventrago/dap-pay", "--publish-inline", "--event", "auto", "--yes"]
+    result = runner.invoke(cli.app, command)
+
+    assert result.exit_code == 0, result.output
+    assert stub_publisher.events == [ReviewEvent.REQUEST_CHANGES]
 
 
 def test_a_second_run_does_not_repeat_the_same_line_comments(

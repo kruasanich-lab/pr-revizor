@@ -82,7 +82,13 @@ def print_inline(publication: InlinePublication) -> None:
         counts.append(f"{len(publication.skipped)} already published")
     if publication.unanchored:
         counts.append(f"{len(publication.unanchored)} without a line in the diff, kept in the review text")
-    _print_rows([("Inline", ", ".join(counts)), ("Published", publication.review.url)])
+    _print_rows(
+        [
+            ("Inline", ", ".join(counts)),
+            ("Event", publication.review.event.api_value),
+            ("Published", publication.review.url),
+        ]
+    )
 
 
 def _preparation_rows(prepared: PreparedReview, settings: Settings) -> list[tuple[str, str]]:

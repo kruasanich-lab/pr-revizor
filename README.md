@@ -141,7 +141,7 @@ Command line options win over environment variables, which win over `.env`.
 | `pr-reviewer doctor [--skills-dir DIR] [--skill NAME]... [--model ID] [--model-param NAME=VALUE]... [--run-checks]` | Check Python, Git, GitHub CLI and its authentication, the `.env` file, the Cursor key and model, the skills, the current repository and `./gradlew`; with `--run-checks` also the JDKs and the Docker socket |
 | `pr-reviewer context <number or URL> [options]` | Build the review context without calling the LLM |
 | `pr-reviewer review <number or URL> [options]` | Review the pull request with the LLM and save the reports; nothing is published |
-| `pr-reviewer publish <number or URL> [--repo] [--yes] [--inline]` | Publish the review saved by an earlier run, without asking the model again |
+| `pr-reviewer publish <number or URL> [--repo] [--yes] [--inline] [--event EVENT]` | Publish the review saved by an earlier run, without asking the model again |
 
 `context` and `review` options:
 
@@ -158,6 +158,7 @@ Command line options win over environment variables, which win over `.env`.
 | `--check-task TASK` (repeatable) | `CHECK_TASKS` |
 | `--publish-comment` (`review` only) | publishes the review as one GitHub comment |
 | `--publish-inline` (`review` only) | publishes the findings as comments on the lines |
+| `--event comment\|request-changes\|approve\|auto` | `REVIEW_EVENT` |
 | `--no-verify` (`review` only) | `VERIFY_FINDINGS` |
 | `--yes` | answers yes to confirmations: fork build scripts, publishing |
 
@@ -261,9 +262,15 @@ that the full review is in `review.md`.
 ### Comments on the lines
 
 `--publish-inline` (or `pr-reviewer publish <pr> --inline`) posts one review with a comment on the
-line of every finding. The event is always a comment: the tool never approves and never requests
-changes.
+line of every finding.
 
+- How the review is submitted is `--event`, or `REVIEW_EVENT` for every run. `comment` (the
+  default) leaves the merge alone; `request-changes` blocks it and overrides earlier approvals;
+  `approve` approves. `auto` follows the verdict of the review: it requests changes when the
+  verdict does, and comments otherwise, but it never approves by itself. Approving stays an
+  explicit decision, because a model verdict is not a reason to approve someone's work.
+- The confirmation question names the consequence, so the event is never a surprise; `--yes`
+  answers it in advance.
 - GitHub accepts a comment only on a line the diff shows, so a finding pointing a few lines beside
   one is moved to the nearest added or context line of the same file. A range is kept only inside
   one hunk.

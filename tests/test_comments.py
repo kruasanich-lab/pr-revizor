@@ -12,6 +12,7 @@ from ru.kruasanich.pr_reviewer.comments import (
 )
 from ru.kruasanich.pr_reviewer.config import Settings
 from ru.kruasanich.pr_reviewer.github_client import GitHubError, RepositoryNotAccessibleError
+from ru.kruasanich.pr_reviewer.models import ReviewEvent, Verdict
 from ru.kruasanich.pr_reviewer.process import CommandResult
 from ru.kruasanich.pr_reviewer.targets import PullRequestTarget
 
@@ -133,7 +134,7 @@ def test_the_marker_ignores_the_case_of_the_repository_name() -> None:
     assert marker(PullRequestTarget("ventrago/DAP-Server", 7701)) == "<!-- pr-reviewer: ventrago/dap-server#7701 -->"
 
 
-def test_a_review_carries_the_comments_on_lines_and_never_approves(tmp_path: Path) -> None:
+def test_a_review_carries_the_comments_on_lines_and_comments_by_default(tmp_path: Path) -> None:
     gh = FakeGh()
     comments = [
         InlineComment("src/A.kt", 42, "first"),
@@ -149,6 +150,39 @@ def test_a_review_carries_the_comments_on_lines_and_never_approves(tmp_path: Pat
         {"path": "src/A.kt", "line": 42, "side": "RIGHT", "body": "first"},
         {"path": "src/B.kt", "line": 17, "side": "RIGHT", "body": "second", "start_line": 15, "start_side": "RIGHT"},
     ]
+
+
+def test_the_chosen_event_is_sent_and_reported_back(tmp_path: Path) -> None:
+    gh = FakeGh()
+
+    published = publisher(tmp_path, gh).publish_review(
+        TARGET, "a" * 40, "summary", [InlineComment("src/A.kt", 42, "first")], ReviewEvent.REQUEST_CHANGES
+    )
+
+    assert gh.sent_review()["event"] == "REQUEST_CHANGES"
+    assert published.event is ReviewEvent.REQUEST_CHANGES
+
+
+@pytest.mark.parametrize(
+    ("verdict", "expected"),
+    [
+        (Verdict.REQUEST_CHANGES, ReviewEvent.REQUEST_CHANGES),
+        (Verdict.COMMENT, ReviewEvent.COMMENT),
+        (Verdict.APPROVE, ReviewEvent.COMMENT),
+    ],
+)
+def test_auto_follows_the_verdict_but_never_approves(verdict: Verdict, expected: ReviewEvent) -> None:
+    assert ReviewEvent.AUTO.for_verdict(verdict) is expected
+
+
+@pytest.mark.parametrize("event", [ReviewEvent.COMMENT, ReviewEvent.REQUEST_CHANGES, ReviewEvent.APPROVE])
+def test_an_explicit_event_ignores_the_verdict(event: ReviewEvent) -> None:
+    assert event.for_verdict(Verdict.REQUEST_CHANGES) is event
+
+
+def test_auto_cannot_reach_the_api_unresolved() -> None:
+    with pytest.raises(ValueError, match="must be resolved"):
+        _ = ReviewEvent.AUTO.api_value
 
 
 def test_markers_of_earlier_inline_comments_are_collected(tmp_path: Path) -> None:

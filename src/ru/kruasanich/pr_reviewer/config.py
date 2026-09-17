@@ -18,6 +18,7 @@ from dotenv import dotenv_values
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError, field_validator, model_validator
 
 from .errors import ReviewerError
+from .models import ReviewEvent
 
 HOME_VARIABLE = "PR_REVIEWER_HOME"
 ENV_FILE_VARIABLE = "PR_REVIEWER_ENV_FILE"
@@ -49,6 +50,8 @@ class Settings(BaseModel):
     github_token: SecretStr | None = Field(default=None, alias="GITHUB_TOKEN")
 
     review_language: str = Field(default="Russian", alias="REVIEW_LANGUAGE", min_length=1)
+    review_event: ReviewEvent = Field(default=ReviewEvent.COMMENT, alias="REVIEW_EVENT")
+    """How a review published on the lines is submitted; ``auto`` follows the verdict."""
     min_confidence: float = Field(default=0.8, ge=0, le=1, alias="MIN_CONFIDENCE")
     max_diff_chars: int = Field(default=120_000, gt=0, alias="MAX_DIFF_CHARS")
     max_context_chars: int = Field(default=180_000, gt=0, alias="MAX_CONTEXT_CHARS")

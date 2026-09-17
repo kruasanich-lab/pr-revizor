@@ -77,6 +77,43 @@ class Verdict(StrEnum):
     REQUEST_CHANGES = "request_changes"
 
 
+class ReviewEvent(StrEnum):
+    """What a review published on the lines does to the pull request.
+
+    Requesting changes blocks the merge and overrides earlier approvals, so the choice belongs to
+    the caller and the default is the harmless one.
+    """
+
+    COMMENT = "comment"
+    REQUEST_CHANGES = "request-changes"
+    APPROVE = "approve"
+    AUTO = "auto"
+    """Follows the verdict of the review. It requests changes, but it never approves by itself."""
+
+    def for_verdict(self, verdict: Verdict) -> ReviewEvent:
+        """The event that is actually submitted."""
+        if self is not ReviewEvent.AUTO:
+            return self
+        return ReviewEvent.REQUEST_CHANGES if verdict is Verdict.REQUEST_CHANGES else ReviewEvent.COMMENT
+
+    @property
+    def api_value(self) -> str:
+        """The event name of the GitHub reviews API; resolve ``AUTO`` with ``for_verdict`` first."""
+        if self is ReviewEvent.AUTO:
+            raise ValueError("The review event 'auto' must be resolved against the verdict before publishing")
+        return self.name
+
+    @property
+    def consequence(self) -> str:
+        """Names the outcome in the confirmation question, so that it is never a surprise."""
+        return {
+            ReviewEvent.COMMENT: "as comments",
+            ReviewEvent.REQUEST_CHANGES: "requesting changes, which blocks the merge",
+            ReviewEvent.APPROVE: "approving the pull request",
+            ReviewEvent.AUTO: "following the verdict",
+        }[self]
+
+
 class Finding(BaseModel):
     """A finding as returned by the model; see ``schemas/review.schema.json``."""
 

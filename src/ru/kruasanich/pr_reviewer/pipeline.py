@@ -14,7 +14,7 @@ from .context_builder import ReviewContext, build_context
 from .diff import FileDiff
 from .file_selection import collect_files
 from .llm import LlmClient, LlmReply
-from .models import DiffSource, Finding, ReviewReport
+from .models import DiffSource, Finding, ReviewEvent, ReviewReport
 from .process import run_command
 from .pull_requests import LoadedPullRequest, PullRequestLoader
 from .report import (
@@ -145,6 +145,7 @@ class ReviewPipeline:
         target: PullRequestTarget,
         report: ReviewReport,
         files: Sequence[FileDiff],
+        event: ReviewEvent = ReviewEvent.COMMENT,
     ) -> InlinePublication:
         """Publish the findings as comments on lines; findings already published again are left alone."""
         publisher = CommentPublisher(self.settings)
@@ -167,7 +168,7 @@ class ReviewPipeline:
         if not comments and not unanchored:
             return InlinePublication(None, (), tuple(skipped), ())
         body = render_review_body(report, target, unanchored, self.settings.review_language)
-        review = publisher.publish_review(target, report.head_sha, body, comments)
+        review = publisher.publish_review(target, report.head_sha, body, comments, event.for_verdict(report.verdict))
         return InlinePublication(review, tuple(posted), tuple(skipped), tuple(unanchored))
 
     def _skills(self) -> tuple[Skill, ...]:

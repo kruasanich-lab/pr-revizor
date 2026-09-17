@@ -1,7 +1,7 @@
 """The review as one GitHub comment, created once per pull request and updated by later reviews.
 
-Nothing is published without an explicit flag and a confirmation; the tool never approves a pull
-request, never requests changes and never merges.
+Nothing is published without an explicit flag and a confirmation. The review event is chosen by
+the caller and defaults to a comment; the tool never merges.
 """
 
 from __future__ import annotations
@@ -14,6 +14,7 @@ from typing import Any
 from .config import Settings
 from .github_client import TRANSIENT_ERRORS, GitHubError, classify_failure
 from .github_env import github_environment
+from .models import ReviewEvent
 from .process import CommandRunner, run_command
 from .retry import with_retries
 from .targets import PullRequestTarget
@@ -53,6 +54,7 @@ class InlineComment:
 class PublishedReview:
     url: str
     comments: int
+    event: ReviewEvent = ReviewEvent.COMMENT
 
 
 @dataclass(frozen=True)
@@ -83,16 +85,17 @@ class CommentPublisher:
         head_sha: str,
         body: str,
         comments: Sequence[InlineComment],
+        event: ReviewEvent = ReviewEvent.COMMENT,
     ) -> PublishedReview:
-        """One review with comments on lines. The event is always a comment: nothing is approved."""
+        """One review with comments on lines, submitted with ``event``."""
         payload = {
             "commit_id": head_sha,
-            "event": "COMMENT",
+            "event": event.api_value,
             "body": body,
             "comments": [comment.payload() for comment in comments],
         }
         response = self._api(["--method", "POST", f"{self._pull(target)}/reviews"], target, payload)
-        return PublishedReview(_html_url(response), len(comments))
+        return PublishedReview(_html_url(response), len(comments), event)
 
     def published_inline_markers(self, target: PullRequestTarget) -> set[str]:
         """Markers of the inline comments this tool has already left on the pull request."""
