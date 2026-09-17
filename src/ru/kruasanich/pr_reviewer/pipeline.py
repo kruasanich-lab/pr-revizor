@@ -11,10 +11,16 @@ from .checks import ChecksReport, GradleChecks
 from .comments import CommentPublisher, InlineComment, PublishedComment, PublishedReview
 from .config import Settings
 from .context_builder import ReviewContext, build_context
-from .diff import FileDiff
+from .diff import FileDiff, parse_diff
 from .file_selection import collect_files
+from .follow_up import (
+    UnchangedBranchError,
+    build_follow_up_context,
+    build_follow_up_report,
+    request_follow_up,
+)
 from .llm import LlmClient, LlmReply
-from .models import DiffSource, Finding, ReviewEvent, ReviewReport
+from .models import DiffSource, Finding, FollowUpReport, ReviewEvent, ReviewReport
 from .process import run_command
 from .pull_requests import LoadedPullRequest, PullRequestLoader
 from .report import (
@@ -23,6 +29,7 @@ from .report import (
     labels,
     load_diff,
     load_report,
+    render_follow_up_markdown,
     render_inline_comment,
     render_markdown,
     render_review_body,
@@ -91,6 +98,14 @@ class ReviewOutcome:
 
 
 @dataclass(frozen=True)
+class FollowUpOutcome:
+    report: FollowUpReport
+    saved: tuple[Path, ...]
+    new_commits: tuple[FileDiff, ...]
+    """The diff the re-check was made against; the new findings are anchored in it."""
+
+
+@dataclass(frozen=True)
 class ReviewPipeline:
     settings: Settings
     loader: PullRequestLoader
@@ -128,6 +143,40 @@ class ReviewPipeline:
             },
         )
         return ReviewOutcome(report, saved)
+
+    def recheck(self, target: PullRequestTarget, client: LlmClient) -> FollowUpOutcome:
+        """Re-check the findings of the saved review against the commits pushed since it."""
+        previous = self.saved_report(target)
+        loaded = self.loader.load(target)
+        if loaded.info.head_sha == previous.head_sha:
+            raise UnchangedBranchError(
+                f"{target} is still at {previous.head_sha[:12]}, the revision of the saved review: "
+                "there are no new commits to check"
+            )
+        new_commits = tuple(parse_diff(self.loader.git_cache.diff(target, previous.head_sha, loaded.info.head_sha)))
+        if not new_commits:
+            raise UnchangedBranchError(
+                f"The commits after {previous.head_sha[:12]} change no files; there is nothing to check"
+            )
+        collected = collect_files(self.loader.git_cache, target, loaded)
+        context = build_follow_up_context(loaded, collected, self._skills(), previous, new_commits, self.settings)
+        self.notify(f"Re-checking {len(previous.findings)} findings of {target} with {client.label}...")
+        saved = self._save(target, {"follow-up-context.txt": context.prompt})
+        try:
+            model_follow_up = request_follow_up(client, context.prompt)
+        except ReviewError as error:
+            (raw,) = self._save(target, {"follow-up-response.txt": _answers(error.replies)})
+            raise ReviewError(f"{error}. The answers are saved to {raw}", error.replies) from None
+        report = build_follow_up_report(loaded, previous, new_commits, model_follow_up, client.label, self.settings)
+        saved += self._save(
+            target,
+            {
+                "follow-up-response.txt": _answers(model_follow_up.replies),
+                "follow-up.json": report.model_dump_json(indent=2) + "\n",
+                "follow-up.md": render_follow_up_markdown(report, self.settings.review_language),
+            },
+        )
+        return FollowUpOutcome(report, saved, new_commits)
 
     def saved_report(self, target: PullRequestTarget) -> ReviewReport:
         """The review of an earlier run, so that it can be published without asking the model again."""

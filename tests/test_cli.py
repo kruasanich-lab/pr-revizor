@@ -13,6 +13,7 @@ from ru.kruasanich.pr_reviewer.comments import InlineComment, PublishedComment, 
 from ru.kruasanich.pr_reviewer.config import HOME_VARIABLE, ConfigError, Settings
 from ru.kruasanich.pr_reviewer.diff import parse_diff
 from ru.kruasanich.pr_reviewer.doctor import CheckResult, Status
+from ru.kruasanich.pr_reviewer.follow_up import UNANSWERED
 from ru.kruasanich.pr_reviewer.github_client import PullRequestNotFoundError
 from ru.kruasanich.pr_reviewer.gradle_output import CheckStatus
 from ru.kruasanich.pr_reviewer.llm import LlmReply
@@ -124,8 +125,14 @@ def stub_loader(monkeypatch: pytest.MonkeyPatch, diff: str, **info_changes: obje
 
 
 class StubGitCache:
+    delta: ClassVar[str] = ""
+    """The diff of the commits pushed after the saved review, used by `recheck`."""
+
     def read_files(self, target: PullRequestTarget, base_sha: str, head_sha: str, paths: list[str]) -> dict[str, str]:
         return {path: "class A\n" for path in paths if path == "src/A.kt"}
+
+    def diff(self, target: PullRequestTarget, base_sha: str, head_sha: str) -> str:
+        return StubGitCache.delta
 
 
 def test_context_saves_metadata_and_diff(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -606,6 +613,104 @@ def test_publish_sends_the_saved_review_without_the_model(
     assert fake_llm.prompts == []
     target, body = stub_publisher.published[0]
     assert (target, body.startswith("<!-- pr-reviewer: ventrago/dap-pay#592 -->")) == ("ventrago/dap-pay#592", True)
+
+
+NEW_COMMITS_DIFF = (
+    "diff --git a/src/A.kt b/src/A.kt\n--- a/src/A.kt\n+++ b/src/A.kt\n@@ -1 +1,2 @@\n b\n+val guard = true\n"
+)
+
+
+def save_review(directory: Path, head_sha: str, *findings: dict[str, object]) -> None:
+    """A review of an earlier run, the input of `recheck`."""
+    report = {
+        "repository": "ventrago/dap-pay",
+        "number": 592,
+        "url": "https://github.com/ventrago/dap-pay/pull/592",
+        "head_sha": head_sha,
+        "model": "fake-model",
+        "generated_at": "2026-09-15T17:30:00Z",
+        "verdict": "request_changes",
+        "model_verdict": "request_changes",
+        "summary": "Есть замечание",
+        "findings": [{**FINDING, "id": f"F{index}"} for index, _ in enumerate(findings, start=1)],
+        "discarded": [],
+        "coverage_warnings": [],
+        "tokens": None,
+        "duration_seconds": 1.0,
+    }
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / "review.json").write_text(json.dumps(report), encoding="utf-8")
+
+
+def follow_up_answer(*revisions: dict[str, object], new_findings: list[dict[str, object]] | None = None) -> str:
+    return json.dumps(
+        {"summary": "Одно закрыто, одно нет", "revisions": list(revisions), "new_findings": new_findings or []}
+    )
+
+
+def test_recheck_states_every_earlier_finding_and_saves_the_report(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_llm: type[FakeLlmClient]
+) -> None:
+    directory = tmp_path / "reports" / "ventrago" / "dap-pay" / "pr-592"
+    save_review(directory, "a" * 40, FINDING, FINDING)
+    stub_loader(monkeypatch, DIFF)
+    StubGitCache.delta = NEW_COMMITS_DIFF
+    fake_llm.answers = [
+        follow_up_answer(
+            {"id": "F1", "state": "fixed", "evidence": "строка 2 добавляет guard"},
+            {"id": "F2", "state": "open", "evidence": "код не тронут"},
+        )
+    ]
+
+    result = runner.invoke(cli.app, ["recheck", "592", "--repo", "ventrago/dap-pay"])
+
+    assert result.exit_code == 0, result.output
+    assert "Revisions     aaaaaaaaaaaa..bbbbbbbbbbbb" in result.output
+    assert "F1 [fixed]" in result.output
+    assert "F2 [open]" in result.output
+    saved = json.loads((directory / "follow-up.json").read_text(encoding="utf-8"))
+    assert [item["state"] for item in saved["checked"]] == ["fixed", "open"]
+    assert "исправлено" in (directory / "follow-up.md").read_text(encoding="utf-8")
+
+
+def test_a_finding_the_recheck_says_nothing_about_stays_open(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_llm: type[FakeLlmClient]
+) -> None:
+    directory = tmp_path / "reports" / "ventrago" / "dap-pay" / "pr-592"
+    save_review(directory, "a" * 40, FINDING, FINDING)
+    stub_loader(monkeypatch, DIFF)
+    StubGitCache.delta = NEW_COMMITS_DIFF
+    fake_llm.answers = [follow_up_answer({"id": "F1", "state": "fixed", "evidence": "закрыто"})]
+
+    result = runner.invoke(cli.app, ["recheck", "592", "--repo", "ventrago/dap-pay"])
+
+    assert result.exit_code == 0, result.output
+    saved = json.loads((directory / "follow-up.json").read_text(encoding="utf-8"))
+    assert [item["state"] for item in saved["checked"]] == ["fixed", "open"]
+    assert saved["checked"][1]["evidence"] == UNANSWERED
+
+
+def test_recheck_of_an_unchanged_branch_reports_that_there_is_nothing_to_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_llm: type[FakeLlmClient]
+) -> None:
+    save_review(tmp_path / "reports" / "ventrago" / "dap-pay" / "pr-592", "b" * 40, FINDING)
+    stub_loader(monkeypatch, DIFF)
+    fake_llm.answers = [follow_up_answer()]
+
+    result = runner.invoke(cli.app, ["recheck", "592", "--repo", "ventrago/dap-pay"])
+
+    assert result.exit_code == 1
+    assert "there are no new commits to check" in result.output
+    assert fake_llm.prompts == []
+
+
+def test_recheck_without_a_saved_review_fails(monkeypatch: pytest.MonkeyPatch, fake_llm: type[FakeLlmClient]) -> None:
+    stub_loader(monkeypatch, DIFF)
+
+    result = runner.invoke(cli.app, ["recheck", "592", "--repo", "ventrago/dap-pay"])
+
+    assert result.exit_code == 1
+    assert "No saved review in" in result.output
 
 
 def test_publish_without_a_saved_review_fails(

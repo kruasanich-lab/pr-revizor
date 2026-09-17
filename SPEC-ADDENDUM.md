@@ -250,7 +250,20 @@ hardening items of Stage 9 still apply.
   left to post, no review is created.
 - `pr-reviewer publish <pr> --inline` does the same from the saved `review.json` and `diff.patch`.
 
-## A15. Code quality
+## A15. Follow-up round
+
+Beyond the specification: a review that cannot be re-checked leaves the whole second round by hand.
+
+- `pr-reviewer recheck <pr>` compares the saved `review.json` with the current head. It reads the
+  earlier findings, the files at the new head and only the diff between the two revisions.
+- Every earlier finding gets a state (`fixed`, `partial`, `open`) with evidence from the code. An
+  unanswered finding stays open, so a short answer of the model cannot close a thread silently.
+- New findings are normalized against the diff of the new commits, which keeps a pre-existing issue
+  from arriving as "introduced by the fix". They are numbered N1, N2 to separate them from the
+  earlier F1, F2.
+- An unchanged head stops the run before the model is called.
+
+## A16. Code quality
 
 - The author's `kotlin-clean-code` skill applies in its language-independent parts: one
   responsibility per module and function, few collaborators, immutability (frozen dataclasses,
@@ -262,7 +275,7 @@ hardening items of Stage 9 still apply.
   (the workflow), and focused modules below it. Prompt wording lives in `prompts/` resources.
 - Expected failures derive from `ReviewerError`; the CLI maps them to exit codes in one place.
 
-## A16. Deferred beyond the MVP
+## A17. Deferred beyond the MVP
 
 - A verification pass over findings, following the "verify before you claim" rule of `pr-review`.
 - Letting the agent explore the head worktree with read-only tools (`read`, `grep`, `glob`, `ls`).

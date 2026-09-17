@@ -17,7 +17,7 @@ from .checks import ChecksReport
 from .comments import COMMENT_LIMIT, inline_marker, marker, revision_marker
 from .diff import FileDiff, parse_diff
 from .errors import ReviewerError
-from .models import Finding, ReviewReport
+from .models import DiscardedFinding, Finding, FindingState, FollowUpReport, ReviewReport
 from .targets import PullRequestTarget
 
 DEFAULT_LANGUAGE = "English"
@@ -150,6 +150,63 @@ def render_markdown(report: ReviewReport, language: str = DEFAULT_LANGUAGE) -> s
     return "\n".join([*header, *_body(report, label)])
 
 
+def render_follow_up_markdown(report: FollowUpReport, language: str = DEFAULT_LANGUAGE) -> str:
+    """The re-check for reading, saved as ``follow-up.md``."""
+    label = labels(language)
+    states = {state: label[f"state_{state}"] for state in FindingState}
+    header = [
+        f"# {label['follow_up_of']} {report.repository}#{report.number}",
+        "",
+        f"- {label['pull_request']}: {report.url}",
+        f"- {label['previous_revision']}: `{report.previous_head_sha}`",
+        f"- {label['head_commit']}: `{report.head_sha}`",
+        f"- {label['model']}: {report.model}",
+        f"- {label['generated']}: {report.generated_at:%Y-%m-%d %H:%M UTC}",
+        "",
+        f"## {label['summary']}",
+        "",
+        report.summary.strip() or label["empty"],
+        "",
+        f"## {label['earlier_findings']} ({len(report.checked)})",
+        "",
+    ]
+    checked = [
+        line
+        for item in report.checked
+        for line in [
+            f"### {item.finding.id}. {item.finding.title}",
+            "",
+            f"- {label['state']}: **{states[item.state]}**",
+            f"- {label['location']}: `{location(item.finding)}`",
+            "",
+            f"**{label['evidence']}.** {item.evidence.strip()}",
+            "",
+        ]
+    ]
+    new_findings = (
+        [line for finding in report.new_findings for line in _finding_block(finding, label)]
+        if report.new_findings
+        else [label["no_new_findings"], ""]
+    )
+    footer = label["follow_up_footer"].format(
+        model=report.model,
+        previous=report.previous_head_sha[:12],
+        head=report.head_sha[:12],
+        generated=f"{report.generated_at:%Y-%m-%d %H:%M UTC}",
+    )
+    return "\n".join(
+        [
+            *header,
+            *checked,
+            f"## {label['new_findings']} ({len(report.new_findings)})",
+            "",
+            *new_findings,
+            *_discarded_items(report.discarded, label),
+            f"_{footer}_",
+        ]
+    )
+
+
 def render_comment(report: ReviewReport, target: PullRequestTarget, language: str = DEFAULT_LANGUAGE) -> str:
     """One GitHub comment: the markers that identify it, the review, and what the tool did not do."""
     label = labels(language)
@@ -202,23 +259,24 @@ def _body(report: ReviewReport, label: Mapping[str, str]) -> list[str]:
 def _findings(report: ReviewReport, label: Mapping[str, str]) -> list[str]:
     if not report.findings:
         return [label["no_findings"], ""]
-    lines = []
-    for finding in report.findings:
-        lines += [
-            f"### {finding.id}. [{finding.severity}] {finding.title}",
-            "",
-            f"- {label['location']}: `{location(finding)}`",
-            f"- {label['confidence']}: {finding.confidence:.2f}",
-            f"- {label['rule']}: {finding.rule_id or '-'}",
-            "",
-            f"**{label['problem']}.** " + finding.problem.strip(),
-            "",
-            f"**{label['scenario']}.** " + finding.scenario.strip(),
-            "",
-            f"**{label['recommendation']}.** " + finding.recommendation.strip(),
-            "",
-        ]
-    return lines
+    return [line for finding in report.findings for line in _finding_block(finding, label)]
+
+
+def _finding_block(finding: Finding, label: Mapping[str, str]) -> list[str]:
+    return [
+        f"### {finding.id}. [{finding.severity}] {finding.title}",
+        "",
+        f"- {label['location']}: `{location(finding)}`",
+        f"- {label['confidence']}: {finding.confidence:.2f}",
+        f"- {label['rule']}: {finding.rule_id or '-'}",
+        "",
+        f"**{label['problem']}.** " + finding.problem.strip(),
+        "",
+        f"**{label['scenario']}.** " + finding.scenario.strip(),
+        "",
+        f"**{label['recommendation']}.** " + finding.recommendation.strip(),
+        "",
+    ]
 
 
 def _coverage(report: ReviewReport, label: Mapping[str, str]) -> list[str]:
@@ -228,10 +286,14 @@ def _coverage(report: ReviewReport, label: Mapping[str, str]) -> list[str]:
 
 
 def _discarded(report: ReviewReport, label: Mapping[str, str]) -> list[str]:
-    if not report.discarded:
+    return _discarded_items(report.discarded, label)
+
+
+def _discarded_items(discarded: Sequence[DiscardedFinding], label: Mapping[str, str]) -> list[str]:
+    if not discarded:
         return []
     items = [
         f"- [{item.finding.severity}] `{location(item.finding)}` {item.finding.title}: {item.reason}"
-        for item in report.discarded
+        for item in discarded
     ]
-    return [f"## {label['discarded']} ({len(report.discarded)})", "", *items, ""]
+    return [f"## {label['discarded']} ({len(discarded)})", "", *items, ""]

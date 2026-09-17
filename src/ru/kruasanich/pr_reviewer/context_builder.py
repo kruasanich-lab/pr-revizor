@@ -83,7 +83,7 @@ def build_context(
     The diff takes its share of the budget first (up to ``MAX_DIFF_CHARS``); full files fill the
     rest by kind, whole files only.
     """
-    masker = _SecretMasker()
+    masker = SecretMasker()
     head = "\n".join(
         [
             sections.system_prompt(),
@@ -104,21 +104,24 @@ def build_context(
     diff_budget = min(settings.max_diff_chars, budget - len(sections.diff_intro()))
     diff = truncate_diff([masker.numbered_diff(file_diff) for file_diff in loaded.files], max(0, diff_budget))
     diff_text = sections.unified_diff(diff)
-    placed = _place_files(collected, masker, budget - len(diff_text))
+    placed = place_files(collected, masker, budget - len(diff_text))
 
     prompt = "\n".join([head, sections.full_files(placed.blocks, placed.omitted), diff_text, tail])
     return ReviewContext(prompt, diff, placed.included, placed.omitted, collected.excluded, masker.count)
 
 
 @dataclass(frozen=True)
-class _PlacedFiles:
+class PlacedFiles:
     blocks: tuple[str, ...]
     included: tuple[str, ...]
     omitted: tuple[str, ...]
 
 
-class _SecretMasker:
-    """Masks secrets in everything that goes into one prompt and counts the masked values."""
+class SecretMasker:
+    """Masks secrets in everything that goes into one prompt and counts the masked values.
+
+    One instance belongs to one prompt: the count is the number of values masked in it.
+    """
 
     def __init__(self) -> None:
         self.count = 0
@@ -133,7 +136,7 @@ class _SecretMasker:
         return annotate_line_numbers(replace(file_diff, hunks=hunks))
 
 
-def _place_files(collected: CollectedFiles, masker: _SecretMasker, budget: int) -> _PlacedFiles:
+def place_files(collected: CollectedFiles, masker: SecretMasker, budget: int) -> PlacedFiles:
     blocks: list[str] = []
     included: list[str] = []
     omitted: list[str] = []
@@ -145,4 +148,4 @@ def _place_files(collected: CollectedFiles, masker: _SecretMasker, budget: int) 
         blocks.append(block)
         included.append(path)
         budget -= len(block)
-    return _PlacedFiles(tuple(blocks), tuple(included), tuple(omitted))
+    return PlacedFiles(tuple(blocks), tuple(included), tuple(omitted))

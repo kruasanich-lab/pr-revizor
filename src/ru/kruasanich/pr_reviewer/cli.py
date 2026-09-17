@@ -197,6 +197,36 @@ def review(
 
 
 @app.command()
+def recheck(
+    ctx: typer.Context,
+    pull_request: PullRequestArgument,
+    repo: RepoOption = None,
+    skills_dir: SkillsDirOption = None,
+    skill: SkillOption = None,
+    max_diff_chars: MaxDiffCharsOption = None,
+    max_context_chars: MaxContextCharsOption = None,
+    model: ModelOption = None,
+    model_param: ModelParamOption = None,
+    yes: YesOption = False,
+) -> None:
+    """Re-check the saved review against the commits pushed since it. Nothing is published."""
+    with _expected_failures():
+        settings = _settings(
+            ctx,
+            SKILLS_DIR=skills_dir,
+            SKILLS=skill,
+            MAX_DIFF_CHARS=max_diff_chars,
+            MAX_CONTEXT_CHARS=max_context_chars,
+            CURSOR_MODEL=model,
+            CURSOR_MODEL_PARAMS=model_param,
+        )
+        client = CursorClient.from_settings(settings)
+        pipeline = _pipeline(settings, yes)
+        outcome = pipeline.recheck(pipeline.resolve(pull_request, repo), client)
+        console.print_follow_up(outcome)
+
+
+@app.command()
 def publish(
     ctx: typer.Context,
     pull_request: PullRequestArgument,

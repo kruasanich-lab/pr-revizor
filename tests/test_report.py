@@ -106,7 +106,7 @@ def test_comment_carries_the_markers_and_the_review() -> None:
     assert "## Review by pr-reviewer: request_changes (model: comment)" in comment
     assert "### F1. [high] Повторная отправка дохода" in comment
     assert "## Discarded findings (1)" in comment
-    assert comment.endswith("The review was not approved or requested automatically._")
+    assert comment.endswith("head `aaaaaaaaaaaa`, 2026-09-15 17:30 UTC._")
 
 
 def test_long_comment_is_cut_to_the_github_limit() -> None:
@@ -125,4 +125,4 @@ def test_russian_comment_keeps_the_markers() -> None:
 
     assert comment.startswith(marker(target))
     assert "## Ревью от pr-reviewer: request_changes (модель: comment)" in comment
-    assert comment.endswith("Аппрув и запрос изменений не ставились._")
+    assert comment.endswith("ревизия `aaaaaaaaaaaa`, 2026-09-15 17:30 UTC._")

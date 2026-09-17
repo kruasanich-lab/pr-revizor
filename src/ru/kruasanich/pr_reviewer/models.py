@@ -156,6 +156,45 @@ class TokenCounts(BaseModel):
     output: int
 
 
+class FindingState(StrEnum):
+    """What happened to an earlier finding in the commits that followed it."""
+
+    FIXED = "fixed"
+    PARTIAL = "partial"
+    OPEN = "open"
+
+
+class FindingRevision(BaseModel):
+    """The model's judgement of one earlier finding; see ``schemas/follow-up.schema.json``."""
+
+    model_config = ConfigDict(frozen=True)
+
+    id: str
+    state: FindingState
+    evidence: str
+    """What in the new code closes the finding, or what is still missing."""
+
+
+class FollowUpResult(BaseModel):
+    """The re-check as returned by the model."""
+
+    model_config = ConfigDict(frozen=True)
+
+    summary: str
+    revisions: list[FindingRevision]
+    new_findings: list[Finding] = []
+
+
+class CheckedFinding(BaseModel):
+    """An earlier finding together with its state at the new head."""
+
+    model_config = ConfigDict(frozen=True)
+
+    finding: Finding
+    state: FindingState
+    evidence: str
+
+
 class ReviewReport(BaseModel):
     """The normalized review, saved as ``review.json``."""
 
@@ -175,3 +214,29 @@ class ReviewReport(BaseModel):
     coverage_warnings: list[str]
     tokens: TokenCounts | None
     duration_seconds: float
+
+
+class FollowUpReport(BaseModel):
+    """The re-check of an earlier review against newer commits, saved as ``follow-up.json``."""
+
+    model_config = ConfigDict(frozen=True)
+
+    repository: str
+    number: int
+    url: str
+    previous_head_sha: str
+    """The revision the earlier review was written against."""
+    head_sha: str
+    model: str
+    generated_at: datetime
+    summary: str
+    checked: list[CheckedFinding]
+    new_findings: list[Finding]
+    """Defects the newer commits introduced; they become comments of their own."""
+    discarded: list[DiscardedFinding]
+    tokens: TokenCounts | None
+    duration_seconds: float
+
+    @property
+    def open_findings(self) -> list[CheckedFinding]:
+        return [checked for checked in self.checked if checked.state is not FindingState.FIXED]

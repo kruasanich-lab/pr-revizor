@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
-from pydantic import ValidationError
+from pydantic import TypeAdapter, ValidationError
 
 from .config import Settings
 from .context_builder import ReviewContext
@@ -81,19 +81,31 @@ def request_review(client: LlmClient, prompt: str, verify: bool = False) -> Mode
 
 
 def _ask(conversation: Conversation, message: str, replies: list[LlmReply], retry_on_invalid: bool) -> ReviewResult:
+    return ask_json(conversation, message, replies, parse_review, retry_on_invalid)
+
+
+def ask_json[T](
+    conversation: Conversation,
+    message: str,
+    replies: list[LlmReply],
+    parse: Callable[[str], T],
+    retry_on_invalid: bool,
+) -> T:
+    """Send one message and parse the answer, repeating once when the answer is not valid JSON."""
     messages = [message, RETRY_MESSAGE] if retry_on_invalid else [message]
     problem = ""
     for attempt in messages:
         reply = conversation.send(attempt)
         replies.append(reply)
         try:
-            return parse_review(reply.text)
+            return parse(reply.text)
         except ReviewParseError as error:
             problem = str(error)
     raise ReviewError(f"The model did not return a valid review after a retry: {problem}", replies)
 
 
-def parse_review(text: str) -> ReviewResult:
+def parse_json_answer[T](text: str, model: type[T]) -> T:
+    """Parse one model answer into ``model``, tolerating Markdown code fences around the JSON."""
     candidate = text.strip()
     if fenced := _FENCED.fullmatch(candidate):
         candidate = fenced["body"]
@@ -102,11 +114,15 @@ def parse_review(text: str) -> ReviewResult:
     except json.JSONDecodeError as error:
         raise ReviewParseError(f"invalid JSON ({error.msg} at line {error.lineno})") from None
     try:
-        return ReviewResult.model_validate(data)
+        return TypeAdapter(model).validate_python(data)
     except ValidationError as error:
         first = error.errors()[0]
         location = ".".join(str(part) for part in first["loc"])
         raise ReviewParseError(f"JSON does not match the schema: {location}: {first['msg']}") from None
+
+
+def parse_review(text: str) -> ReviewResult:
+    return parse_json_answer(text, ReviewResult)
 
 
 def build_report(
@@ -119,14 +135,6 @@ def build_report(
     findings, discarded = normalize_findings(review.result.findings, loaded.files, settings.min_confidence)
     discarded += [DiscardedFinding(finding=finding, reason=WITHDRAWN_REASON) for finding in review.withdrawn]
     replies = review.replies
-    tokens = (
-        TokenCounts(
-            input=sum(reply.input_tokens or 0 for reply in replies),
-            output=sum(reply.output_tokens or 0 for reply in replies),
-        )
-        if any(reply.input_tokens is not None for reply in replies)
-        else None
-    )
     return ReviewReport(
         repository=loaded.info.repository,
         number=loaded.info.number,
@@ -140,8 +148,18 @@ def build_report(
         findings=findings,
         discarded=discarded,
         coverage_warnings=[warning.render(labels(settings.review_language)) for warning in context.warnings],
-        tokens=tokens,
+        tokens=build_tokens(replies),
         duration_seconds=sum(reply.duration_ms for reply in replies) / 1000,
+    )
+
+
+def build_tokens(replies: Sequence[LlmReply]) -> TokenCounts | None:
+    """``None`` when the provider reports no token counts."""
+    if not any(reply.input_tokens is not None for reply in replies):
+        return None
+    return TokenCounts(
+        input=sum(reply.input_tokens or 0 for reply in replies),
+        output=sum(reply.output_tokens or 0 for reply in replies),
     )
 
 

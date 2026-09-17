@@ -11,7 +11,7 @@ from string import Template
 from .checks import ChecksReport, GradleTaskResult
 from .diff import FileDiff, TruncatedDiff
 from .gradle_output import CheckStatus
-from .models import ChangedFile, PullRequestInfo
+from .models import ChangedFile, Finding, PullRequestInfo
 from .skills import Skill
 
 NOT_RUN_VALIDATION = "# Automated validation\n\nLocal Gradle checks were not run for this review.\n"
@@ -86,8 +86,42 @@ def unified_diff(diff: TruncatedDiff) -> str:
 
 
 def output_requirements(review_language: str, min_confidence: float) -> str:
-    schema = json.dumps(json.loads(resource("schemas/review.schema.json")), separators=(",", ":"))
-    return Template(resource("prompts/output-requirements.md")).substitute(
+    return _requirements(
+        "prompts/output-requirements.md", "schemas/review.schema.json", review_language, min_confidence
+    )
+
+
+def follow_up_instructions() -> str:
+    return resource("prompts/follow-up.md")
+
+
+def follow_up_output_requirements(review_language: str, min_confidence: float) -> str:
+    return _requirements(
+        "prompts/follow-up-output.md", "schemas/follow-up.schema.json", review_language, min_confidence
+    )
+
+
+def earlier_findings(findings: Sequence[Finding], head_sha: str) -> str:
+    """The findings of the earlier review, with the revision they were written against."""
+    blocks = [
+        f"## {finding.id} [{finding.severity}] {finding.title}\n\n"
+        f"- Where: {finding.file}:{finding.start_line}-{finding.end_line}\n\n"
+        f"Problem: {finding.problem}\n\nScenario: {finding.scenario}\n\nAsked for: {finding.recommendation}\n"
+        for finding in findings
+    ]
+    return f"# Earlier findings, written against {head_sha}\n\n" + "\n".join(blocks)
+
+
+def new_commits_diff(diff: TruncatedDiff, previous_head_sha: str, head_sha: str) -> str:
+    warning = f"Warning: {diff_warning(diff)}\n\n" if diff.truncated else ""
+    return (
+        f"# Diff of the new commits ({previous_head_sha[:12]}..{head_sha[:12]})\n\n{diff_intro()}{warning}{diff.text}"
+    )
+
+
+def _requirements(prompt: str, schema_name: str, review_language: str, min_confidence: float) -> str:
+    schema = json.dumps(json.loads(resource(schema_name)), separators=(",", ":"))
+    return Template(resource(prompt)).substitute(
         schema=schema,
         language=review_language,
         min_confidence=f"{min_confidence:.2f}",

@@ -1,0 +1,90 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "summary": {
+      "type": "string"
+    },
+    "revisions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string",
+            "enum": ["fixed", "partial", "open"]
+          },
+          "evidence": {
+            "type": "string"
+          }
+        },
+        "required": ["id", "state", "evidence"]
+      }
+    },
+    "new_findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "severity": {
+            "type": "string",
+            "enum": ["blocker", "high", "medium", "low"]
+          },
+          "confidence": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          },
+          "file": {
+            "type": "string"
+          },
+          "start_line": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "end_line": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "title": {
+            "type": "string"
+          },
+          "problem": {
+            "type": "string"
+          },
+          "scenario": {
+            "type": "string"
+          },
+          "recommendation": {
+            "type": "string"
+          },
+          "rule_id": {
+            "type": ["string", "null"]
+          }
+        },
+        "required": [
+          "id",
+          "severity",
+          "confidence",
+          "file",
+          "start_line",
+          "end_line",
+          "title",
+          "problem",
+          "scenario",
+          "recommendation",
+          "rule_id"
+        ]
+      }
+    }
+  },
+  "required": ["summary", "revisions", "new_findings"]
+}

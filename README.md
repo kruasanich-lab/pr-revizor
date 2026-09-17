@@ -141,6 +141,7 @@ Command line options win over environment variables, which win over `.env`.
 | `pr-reviewer doctor [--skills-dir DIR] [--skill NAME]... [--model ID] [--model-param NAME=VALUE]... [--run-checks]` | Check Python, Git, GitHub CLI and its authentication, the `.env` file, the Cursor key and model, the skills, the current repository and `./gradlew`; with `--run-checks` also the JDKs and the Docker socket |
 | `pr-reviewer context <number or URL> [options]` | Build the review context without calling the LLM |
 | `pr-reviewer review <number or URL> [options]` | Review the pull request with the LLM and save the reports; nothing is published |
+| `pr-reviewer recheck <number or URL> [options]` | Re-check the saved review against the commits pushed since it; nothing is published |
 | `pr-reviewer publish <number or URL> [--repo] [--yes] [--inline] [--event EVENT]` | Publish the review saved by an earlier run, without asking the model again |
 
 `context` and `review` options:
@@ -185,6 +186,8 @@ Both commands write to `reports/<owner>/<name>/pr-<number>/` (readable by the ow
 | `raw-response.txt` | `review` only: the model answers, including a retry |
 | `review.json` | `review` only: the normalized review |
 | `review.md` | `review` only: the review for reading |
+| `follow-up-context.txt`, `follow-up-response.txt` | `recheck` only: the prompt of the re-check and the answers |
+| `follow-up.json`, `follow-up.md` | `recheck` only: the state of every earlier finding and the new findings |
 
 ### How the context is built
 
@@ -279,6 +282,20 @@ line of every finding.
 - Every comment carries a marker with the revision, the file and the line. A second run of the same
   revision skips the comments that are already there, so repeating a review does not repeat the
   threads.
+
+### The follow-up round
+
+When the author says "fixed", `pr-reviewer recheck <pr>` judges that claim against the code.
+
+- The input is the `review.json` of the earlier run. Without one there is nothing to re-check.
+- When the head of the pull request is still the revision of the saved review, the run stops and
+  says so, and the model is not called: a reply without a commit changes nothing.
+- The model sees the earlier findings, the files at the new head and the diff of the new commits
+  only (`git diff <previous head>..<head>`), so a review of the whole pull request is not repeated.
+- Every earlier finding comes back as `fixed`, `partial` or `open` with one line of evidence from
+  the code. A finding the answer says nothing about stays open: silence does not close a thread.
+- New findings are reported only for defects the new commits introduced, and they are checked
+  against the diff of those commits, so a pre-existing issue cannot arrive as a new one.
 
 ### How the review is checked
 

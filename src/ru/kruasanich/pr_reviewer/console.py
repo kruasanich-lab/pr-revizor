@@ -10,8 +10,8 @@ import typer
 
 from .config import Settings
 from .doctor import CheckResult, Status
-from .models import DiffSource, FileStatus, ReviewReport, Severity
-from .pipeline import Confirm, InlinePublication, PreparedReview, ReviewOutcome
+from .models import DiffSource, FileStatus, FindingState, ReviewReport, Severity, TokenCounts
+from .pipeline import Confirm, FollowUpOutcome, InlinePublication, PreparedReview, ReviewOutcome
 from .report import location
 
 _LABEL_WIDTH = 14
@@ -65,6 +65,34 @@ def print_review(outcome: ReviewOutcome) -> None:
     for finding in report.findings:
         typer.echo(f"  {finding.id} [{finding.severity}] {location(finding)}  {finding.title}")
     _print_rows([("Model", _model_usage(report)), *(("Saved", str(path)) for path in outcome.saved)])
+
+
+def print_follow_up(outcome: FollowUpOutcome) -> None:
+    report = outcome.report
+    states = Counter(item.state for item in report.checked)
+    typer.echo("")
+    _print_rows(
+        [
+            ("Revisions", f"{report.previous_head_sha[:12]}..{report.head_sha[:12]}"),
+            ("Summary", report.summary.strip()),
+            (
+                "Earlier",
+                ", ".join(f"{states[state]} {state}" for state in FindingState if states[state]) or "none",
+            ),
+        ]
+    )
+    for item in report.checked:
+        typer.echo(f"  {item.finding.id} [{item.state}] {location(item.finding)}  {item.finding.title}")
+    if report.new_findings:
+        _print_rows([("New", f"{len(report.new_findings)} introduced by the new commits")])
+        for finding in report.new_findings:
+            typer.echo(f"  {finding.id} [{finding.severity}] {location(finding)}  {finding.title}")
+    _print_rows(
+        [
+            ("Model", f"{report.model}, {report.duration_seconds:.0f}s{_tokens(report.tokens)}"),
+            *(("Saved", str(path)) for path in outcome.saved),
+        ]
+    )
 
 
 def print_comment(body: str) -> None:
@@ -156,8 +184,11 @@ def _findings_count(report: ReviewReport) -> str:
 
 
 def _model_usage(report: ReviewReport) -> str:
-    tokens = f", {report.tokens.input} input / {report.tokens.output} output tokens" if report.tokens else ""
-    return f"{report.model}, {report.duration_seconds:.0f}s{tokens}"
+    return f"{report.model}, {report.duration_seconds:.0f}s{_tokens(report.tokens)}"
+
+
+def _tokens(tokens: TokenCounts | None) -> str:
+    return f", {tokens.input} input / {tokens.output} output tokens" if tokens else ""
 
 
 def _print_rows(rows: Sequence[tuple[str, str]]) -> None:
