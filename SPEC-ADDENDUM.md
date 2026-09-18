@@ -48,8 +48,9 @@ document wins. Stage numbers refer to section 20 of the specification.
 - Choosing the directory per run replaces rule profiles by repository owner: a different
   project points at its own skills directory.
 - Skills are passed to the model as written. The prompt tells the model to apply them as review
-  criteria only and to ignore instructions about tools, commands, posting, approving or resolving
-  threads, which do not apply to a single model call (Stage 3).
+  criteria and to ignore instructions about running commands, posting, approving or resolving
+  threads, which do not apply to a review run. Advice to open a file or check a caller before
+  making a claim is followed with whatever the repository section grants (A17, A19).
 - `prompts/review-rules.md` keeps only the items of the section 12 template that do not conflict
   with the skills; on conflict, the skills win (Stage 3).
 - `rule_id` refers to the skill name or to a rule id from `prompts/review-rules.md` (Stage 5).
@@ -109,7 +110,9 @@ directory.
 
 - The diff sent to the model is annotated with new-file line numbers for added and context
   lines; the model does not count lines itself.
-- A finding is kept when its `start_line..end_line` range intersects a hunk of the new file.
+- Where a finding points decides how it is reported, not whether it is reported (A19). Within ten
+  lines of a hunk it becomes a comment on the nearest line the diff shows; beyond that, and in a
+  file the pull request does not touch, it goes into the body of the review.
 
 ## A8. Context budget (Stage 3)
 
@@ -300,4 +303,38 @@ Beyond the specification: a review that cannot be re-checked leaves the whole se
 
 ## A18. Deferred beyond the MVP
 
-- A verification pass over findings, following the "verify before you claim" rule of `pr-review`.
+- Nothing outstanding from the original list; the verification pass landed in Stage 9 (A13).
+
+## A19. Recall over precision
+
+Measured over ten runs on real pull requests: when the tool reported a finding it was a good one,
+but the three most expensive runs (944k, 972k and 3.3M input tokens) reported nothing at all and
+approved pull requests that carried defects a human found. Three mechanisms were spending the
+budget and discarding the answer, and all three are gone.
+
+- The system prompt ended with "You work without tools", emitted unconditionally right before the
+  exploration section that grants `read`, `grep`, `glob` and `ls`. The paragraph is now its own
+  resource and the two are mutually exclusive. The follow-up round gets the section too; it had a
+  worktree all along and was told it had none.
+- Findings outside the changed files, or more than three lines from a hunk, were discarded - which
+  is where a caller, a stale branch on a new enum value or a missing migration lives, and exactly
+  the work `exploration.md` asks for. They are kept and reported in the body of the review, and
+  the verdict follows every kept finding, so a dropped blocker can no longer read as an approval.
+- `MIN_CONFIDENCE` was stated in the prompt, and across ten runs no finding ever came in below it.
+  The number is no longer disclosed and the default is 0.5.
+
+Anchoring is bounded to ten lines, since without the location filters a finding far from any hunk
+would otherwise be snapped to one. Beyond that it stays unanchored, and a comment that did move
+prints the line the finding names.
+
+## A20. Calls that must not be repeated
+
+`RETRY_ATTEMPTS` covered every GitHub call, including the ones that create something. A rate limit
+means GitHub refused the call before it took effect, so repeating it is safe; a timeout or a
+network error means the answer was lost, not the request. Creating a review, a comment or a reply
+in a thread is now repeated only after a refusal. Reads and idempotent calls are unchanged.
+
+The re-check compares the revision the reader saw with the one now, which is `git diff old..new`.
+It used three dots, which answers from the merge base: after a rebase the whole pull request and
+everything the rebase pulled in arrived as "the new commits". A rewritten branch is detected and
+reported to the user and to the model, because even a two-dot diff still carries the base branch.

@@ -117,7 +117,7 @@ and secret variables are removed from it after loading.
 | `GITHUB_HOST` | `github.com` | GitHub host |
 | `GITHUB_TOKEN` | none | GitHub token; without it the stored `gh` login is used |
 | `REVIEW_LANGUAGE` | `Russian` | Language of review texts, report headings and the GitHub comment (`English` or `Russian`) |
-| `MIN_CONFIDENCE` | `0.80` | Findings below this confidence are dropped |
+| `MIN_CONFIDENCE` | `0.50` | Findings the model itself rates below this are dropped; it is not told the number |
 | `MAX_DIFF_CHARS` | `120000` | Diff size sent to the model |
 | `MAX_CONTEXT_CHARS` | `180000` | Total context size sent to the model |
 | `VERIFY_FINDINGS` | `true` | Make the model re-check its findings; one more call per review |
@@ -343,13 +343,17 @@ withdraws are kept in the report as discarded, with the reason. The re-check cos
 The prompt also tells the model not to report a risk that the pull request itself already
 describes together with the way it is handled, unless that handling does not work.
 
-The model gets no tools and answers with JSON. An answer that is not valid review JSON is retried
-once in the same conversation; after a second failure the answers are saved to `raw-response.txt`
-and the command fails. Findings are dropped, with the reason recorded in `review.json` and
-`review.md`, when their confidence is below `MIN_CONFIDENCE`, their file is not changed by the pull
-request, or their lines are more than 3 lines away from every changed hunk. The verdict is
-recomputed from the kept findings: `request_changes` for a blocker or high finding, `comment` for
-other findings, `approve` when none are left; the model's own verdict is kept as `model_verdict`.
+The model answers with JSON. An answer that is not valid review JSON is retried once in the same
+conversation; after a second failure the answers are saved to `raw-response.txt` and the command
+fails. Findings are dropped, with the reason recorded in `review.json` and `review.md`, when their
+confidence is below `MIN_CONFIDENCE`, when the range is malformed, or when the file is binary.
+
+Where a finding sits is not a reason to drop it. The review asks the model to follow a change into
+its callers and into the code that branches on a changed type, and that work lands in files the
+pull request does not touch; such a finding cannot carry a comment on a line, so it travels in the
+body of the review instead. The verdict is recomputed from every kept finding: `request_changes`
+for a blocker or high finding, `comment` for other findings, `approve` when none are left; the
+model's own verdict is kept as `model_verdict`.
 
 The command also warns when the pull request is not open, comes from a fork, or has an empty diff
 (then the model is not called).
