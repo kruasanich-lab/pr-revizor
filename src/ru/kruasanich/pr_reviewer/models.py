@@ -131,6 +131,13 @@ class Finding(BaseModel):
     recommendation: str
     rule_id: str | None
 
+    def near(self, other: Finding, distance: int) -> bool:
+        """The same place: the same file, with ranges no further apart than ``distance`` lines."""
+        if self.file != other.file:
+            return False
+        gap = max(self.start_line - other.end_line, other.start_line - self.end_line, 0)
+        return gap <= distance
+
 
 class ReviewResult(BaseModel):
     """The review as returned by the model. Unknown keys are ignored rather than failing the review."""

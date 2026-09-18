@@ -221,10 +221,10 @@ hardening items of Stage 9 still apply.
 
 - `pr-reviewer publish <pr>` publishes the saved `review.json` as the comment, so that a review
   can be read first and published later without a second model call.
-- `VERIFY_FINDINGS` (default on) adds one message to the same conversation: the model re-checks
-  every finding against the diff and the files and returns the ones it can defend. Withdrawn
-  findings are reported as discarded with the reason, so nothing disappears silently. An unusable
-  answer to that message keeps the first review.
+- `VERIFY_FINDINGS` (default on) reads the pull request a second time. It was one more message in
+  the same conversation until A21 moved it into a conversation of its own. Withdrawn findings are
+  reported as discarded with the reason, so nothing disappears silently. An unusable answer, or a
+  failure of the call that carries it, keeps the first review.
 - The system prompt forbids reporting a risk that the pull request already documents together with
   its handling, unless the handling does not work. Seen on `ventrago/fns-service#313`, where the
   first review repeated a risk the author had described in `docs/`.
@@ -338,3 +338,21 @@ The re-check compares the revision the reader saw with the one now, which is `gi
 It used three dots, which answers from the merge base: after a rebase the whole pull request and
 everything the rebase pulled in arrived as "the new commits". A rewritten branch is detected and
 reported to the user and to the model, because even a two-dot diff still carries the base branch.
+
+## A21. The second reading is independent
+
+The re-check of A13 asked the same conversation to defend what it had just argued, with its own
+justification still in the transcript. That measures self-consistency, and the numbers say so:
+over ten runs exactly one finding was ever withdrawn, at the price of a call each time.
+
+It now happens in a new conversation, given the findings of the first reading and not the
+reasoning behind them. The second reading keeps what it can defend, drops what it cannot, and adds
+what the first missed; findings within ten lines of each other in the same file are one finding,
+and the second wording wins because it was written against the code rather than against an
+argument. The summary and `model_verdict` stay those of the first reading, which looked at the
+whole change rather than at a list.
+
+Silence is checked the same way, which is the point: a review that found nothing is making a claim
+about the code like any other, and the runs that cost the most and reported nothing are the ones
+that missed real defects (A19). This is not more expensive than the old re-check, which resent the
+whole accumulated conversation including the answer it was judging.

@@ -99,6 +99,16 @@ def no_tools() -> str:
     return resource("prompts/no-tools.md")
 
 
+def second_opinion(findings: Sequence[Finding]) -> str:
+    """The findings of the first reading, without the reasoning that produced them."""
+    listed = [
+        f"- [{finding.severity}] {finding.file}:{finding.start_line}-{finding.end_line} {finding.title}: "
+        f"{finding.problem.strip()}"
+        for finding in findings
+    ]
+    return resource("prompts/second-opinion.md") + "\n" + ("\n".join(listed) or "(they reported nothing)") + "\n"
+
+
 def follow_up_instructions() -> str:
     return resource("prompts/follow-up.md")
 

@@ -398,7 +398,7 @@ def test_findings_withdrawn_on_the_re_check_become_discarded(
     report = json.loads((tmp_path / "reports/ventrago/dap-pay/pr-592/review.json").read_text(encoding="utf-8"))
     assert report["findings"] == []
     assert report["verdict"] == "approve"
-    assert report["discarded"][0]["reason"] == "the model withdrew it when it re-checked its findings"
+    assert report["discarded"][0]["reason"] == "the second opinion could not defend it from the code"
     assert len(fake_llm.prompts) == 2
 
 
@@ -1007,7 +1007,8 @@ def test_exploration_can_be_turned_off(monkeypatch: pytest.MonkeyPatch, fake_llm
     result = runner.invoke(cli.app, ["review", "592", "--repo", "ventrago/dap-pay"])
 
     assert result.exit_code == 0, result.output
-    assert fake_llm.workspaces == [None]
+    # Two conversations: the review and the second opinion, neither given a worktree.
+    assert set(fake_llm.workspaces) == {None}
     assert "reading the repository" not in result.output
     assert "The working directory is the repository" not in fake_llm.prompts[0]
 

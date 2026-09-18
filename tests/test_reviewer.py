@@ -57,10 +57,12 @@ class ScriptedClient:
         self.answers = answers
         self.messages: list[str] = []
         self.workspace: Path | None = None
+        self.conversations = 0
 
     @contextmanager
     def conversation(self, workspace: Path | None = None) -> Iterator["ScriptedClient"]:
         self.workspace = workspace
+        self.conversations += 1
         yield self
 
     def send(self, message: str) -> LlmReply:
@@ -108,6 +110,66 @@ def test_invalid_answer_is_retried_once_in_the_same_conversation() -> None:
     assert client.messages == ["PROMPT", RETRY_MESSAGE]
     assert len(review.replies) == 2
     assert len(review.result.findings) == 1
+
+
+def test_the_second_opinion_reads_the_code_without_the_first_argument() -> None:
+    """A defence of an argument just read is not a check of it, so it gets a conversation of its own."""
+    client = ScriptedClient([review_json([finding()]), review_json([finding()])])
+
+    request_review(client, "PROMPT", verify=True)
+
+    assert client.conversations == 2
+    second = client.messages[1]
+    assert second.startswith("PROMPT")
+    assert "Second opinion" in second
+    assert "Проблема" in second, "the second reader is told what was found"
+    assert "s" in second
+
+
+def test_a_finding_the_second_opinion_does_not_repeat_is_withdrawn() -> None:
+    client = ScriptedClient([review_json([finding()]), review_json([])])
+
+    review = request_review(client, "PROMPT", verify=True)
+
+    assert review.result.findings == []
+    assert [item.title for item in review.withdrawn] == ["Проблема"]
+
+
+def test_a_finding_only_the_second_opinion_reports_is_added() -> None:
+    """Silence is a claim about the code, so the second reading is asked for one even after it."""
+    client = ScriptedClient([review_json([]), review_json([finding(title="Пропущенное")])])
+
+    review = request_review(client, "PROMPT", verify=True)
+
+    assert client.conversations == 2
+    assert [item.title for item in review.result.findings] == ["Пропущенное"]
+    assert [item.title for item in review.added] == ["Пропущенное"]
+
+
+def test_the_same_defect_reported_at_a_nearby_line_is_one_finding() -> None:
+    client = ScriptedClient(
+        [review_json([finding(start_line=41, end_line=42)]), review_json([finding(start_line=45, end_line=45)])]
+    )
+
+    review = request_review(client, "PROMPT", verify=True)
+
+    assert [item.start_line for item in review.result.findings] == [45]
+    assert (review.withdrawn, review.added) == ((), ())
+
+
+def test_the_summary_stays_that_of_the_full_reading() -> None:
+    """The second opinion judges findings; the first read the whole change and describes it."""
+    client = ScriptedClient(
+        [
+            json.dumps({"verdict": "comment", "summary": "Полный разбор", "findings": []}),
+            json.dumps({"verdict": "approve", "summary": "Коротко", "findings": []}),
+        ]
+    )
+
+    review = request_review(client, "PROMPT", verify=True)
+
+    assert review.result.summary == "Полный разбор"
+    assert review.result.verdict is Verdict.COMMENT
 
 
 @pytest.mark.parametrize(

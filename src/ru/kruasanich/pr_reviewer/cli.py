@@ -64,7 +64,7 @@ YesOption = Annotated[
 ]
 NoVerifyOption = Annotated[
     bool,
-    typer.Option("--no-verify", help="Skip the re-check of the findings by the model. Overrides VERIFY_FINDINGS."),
+    typer.Option("--no-verify", help="Skip the second, independent reading. Overrides VERIFY_FINDINGS."),
 ]
 PublishCommentOption = Annotated[
     bool,

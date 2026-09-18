@@ -58,7 +58,7 @@ class Settings(BaseModel):
     max_context_chars: int = Field(default=180_000, gt=0, alias="MAX_CONTEXT_CHARS")
     run_local_checks: bool = Field(default=False, alias="RUN_LOCAL_CHECKS")
     verify_findings: bool = Field(default=True, alias="VERIFY_FINDINGS")
-    """Ask the model to re-check its own findings before they are reported."""
+    """Read the pull request a second time in a new conversation, without the first reasoning."""
     explore_repository: bool = Field(default=True, alias="EXPLORE_REPOSITORY")
     """Let the model read the repository at the head commit with read-only tools."""
     check_tasks: tuple[str, ...] = Field(default=("check", "detekt", "ktlintCheck"), alias="CHECK_TASKS", min_length=1)

@@ -11,6 +11,7 @@ from pathlib import Path
 
 from pydantic import TypeAdapter, ValidationError
 
+from . import prompt_sections as sections
 from .config import Settings
 from .context_builder import ReviewContext
 from .diff import FileDiff
@@ -29,13 +30,9 @@ from .pull_requests import LoadedPullRequest
 from .report import labels
 
 RETRY_MESSAGE = "Return only valid JSON matching the provided schema.\nDo not use Markdown code fences."
-VERIFICATION_MESSAGE = (
-    "Now check every finding against the diff and the files above. Keep only the findings you can defend with an "
-    "exact changed line and a concrete failure path, and drop the rest, including anything the pull request itself "
-    "already documents as a known and handled risk. Correct severity, confidence and line numbers where they are "
-    "wrong. Return the same JSON object with the findings that remain, without Markdown code fences."
-)
-WITHDRAWN_REASON = "the model withdrew it when it re-checked its findings"
+WITHDRAWN_REASON = "the second opinion could not defend it from the code"
+SAME_FINDING_LINES = 10
+"""How far two reports of the same defect may sit apart before they count as different findings."""
 
 _SEVERITY_ORDER = {severity: index for index, severity in enumerate(Severity)}
 _FENCED = re.compile(r"```(?:json)?[ \t]*\n(?P<body>.*)\n```", re.DOTALL)
@@ -58,7 +55,9 @@ class ModelReview:
     result: ReviewResult
     replies: tuple[LlmReply, ...]
     withdrawn: tuple[Finding, ...] = ()
-    """Findings the model dropped when it re-checked them."""
+    """Reported by the first reading and not defended by the second."""
+    added: tuple[Finding, ...] = ()
+    """Reported by the second opinion alone."""
 
 
 def request_review(
@@ -67,25 +66,53 @@ def request_review(
     verify: bool = False,
     workspace: Path | None = None,
 ) -> ModelReview:
-    """Ask for the review and, when ``verify`` is set, make the model defend its findings once.
+    """Ask for the review and, when ``verify`` is set, ask a second time for an independent reading.
+
+    The second reading happens in a new conversation that is given the findings of the first and
+    not the reasoning behind them. Asking the same conversation to defend what it has just argued
+    measures self-consistency: the transcript that argued for a finding continues by arguing for it
+    again, and over ten runs of the earlier design exactly one finding was ever withdrawn.
+
+    Silence is checked the same way, because a review that found nothing is making a claim about
+    the code like any other. That is the expensive failure: the runs that cost the most and
+    reported nothing were the ones that missed real defects.
 
     With ``workspace`` the model can read the repository at the head commit while it answers.
     """
     replies: list[LlmReply] = []
     with client.conversation(workspace) as conversation:
         result = _ask(conversation, prompt, replies, retry_on_invalid=True)
-        if not verify or not result.findings:
-            return ModelReview(result, tuple(replies))
-        try:
-            verified = _ask(conversation, VERIFICATION_MESSAGE, replies, retry_on_invalid=False)
-        except (ReviewError, LlmError):
-            # The review of the first answer is complete and paid for. Neither an unusable re-check
-            # nor a failure of the call that carries it - a timeout, a rate limit, a lost
-            # connection - is a reason to lose it; the findings stay as they were.
-            return ModelReview(result, tuple(replies))
-        kept = {finding.id for finding in verified.findings}
-        withdrawn = tuple(finding for finding in result.findings if finding.id not in kept)
-        return ModelReview(verified, tuple(replies), withdrawn)
+    if not verify:
+        return ModelReview(result, tuple(replies))
+    try:
+        with client.conversation(workspace) as second:
+            checked = _ask(second, _second_opinion(prompt, result.findings), replies, retry_on_invalid=False)
+    except (ReviewError, LlmError):
+        # The first review is complete and paid for. Neither an unusable second opinion nor a
+        # failure of the call that carries it - a timeout, a rate limit, a lost connection - is a
+        # reason to lose it; the findings stay as they were.
+        return ModelReview(result, tuple(replies))
+    return _merge(result, checked, replies)
+
+
+def _second_opinion(prompt: str, findings: Sequence[Finding]) -> str:
+    return f"{prompt}\n{sections.second_opinion(findings)}"
+
+
+def _merge(first: ReviewResult, second: ReviewResult, replies: Sequence[LlmReply]) -> ModelReview:
+    """Pair the two readings by place: the second speaks for the findings, the first for the summary."""
+    remaining = list(second.findings)
+    kept: list[Finding] = []
+    withdrawn: list[Finding] = []
+    for finding in first.findings:
+        defended = next((item for item in remaining if item.near(finding, SAME_FINDING_LINES)), None)
+        if defended is None:
+            withdrawn.append(finding)
+            continue
+        remaining.remove(defended)
+        kept.append(defended)
+    result = first.model_copy(update={"findings": kept + remaining})
+    return ModelReview(result, tuple(replies), tuple(withdrawn), tuple(remaining))
 
 
 def _ask(conversation: Conversation, message: str, replies: list[LlmReply], retry_on_invalid: bool) -> ReviewResult:

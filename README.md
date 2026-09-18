@@ -120,7 +120,7 @@ and secret variables are removed from it after loading.
 | `MIN_CONFIDENCE` | `0.50` | Findings the model itself rates below this are dropped; it is not told the number |
 | `MAX_DIFF_CHARS` | `120000` | Diff size sent to the model |
 | `MAX_CONTEXT_CHARS` | `180000` | Total context size sent to the model |
-| `VERIFY_FINDINGS` | `true` | Make the model re-check its findings; one more call per review |
+| `VERIFY_FINDINGS` | `true` | Read the pull request a second time in a new conversation; one more call per review |
 | `EXPLORE_REPOSITORY` | `true` | Let the model read the repository at the head commit with `read`, `grep`, `glob` and `ls` |
 | `REVIEW_EVENT` | `comment` | How a review on the lines is submitted: `comment`, `request-changes`, `approve` or `auto` |
 | `RETRY_ATTEMPTS` | `3` | Attempts for calls that hit a rate limit or a network error |
@@ -336,10 +336,23 @@ the read-only tools `read`, `grep`, `glob` and `ls` over it.
 
 ### How the review is checked
 
-With `VERIFY_FINDINGS` (the default), the model is asked once more, in the same conversation, to
-defend every finding against the diff and the files, and to drop what it cannot. Findings it
-withdraws are kept in the report as discarded, with the reason. The re-check costs one more call;
-`--no-verify` skips it.
+With `VERIFY_FINDINGS` (the default), the pull request is read a second time, in a **new
+conversation** that is given the findings of the first reading and not the reasoning behind them.
+Asking the same conversation to defend what it has just argued measures self-consistency rather
+than correctness: over ten runs of the earlier design exactly one finding was ever withdrawn.
+
+The second reading keeps what it can defend from the code, drops what it cannot, and may add what
+the first missed. A finding the two report within ten lines of each other is one finding; the
+second wording wins, because it was written against the code rather than against an argument.
+Withdrawn findings stay in the report as discarded, with the reason.
+
+Silence is checked the same way. A review that found nothing is making a claim about the code like
+any other, and it is the expensive one to get wrong: the runs that cost the most and reported
+nothing were the runs that missed real defects. The summary and `model_verdict` stay those of the
+first reading, which looked at the whole change rather than at a list of findings.
+
+The second reading costs one more call; `--no-verify` skips it. It is not more expensive than the
+old re-check, which resent the whole accumulated conversation including the first answer.
 
 The prompt also tells the model not to report a risk that the pull request itself already
 describes together with the way it is handled, unless that handling does not work.
