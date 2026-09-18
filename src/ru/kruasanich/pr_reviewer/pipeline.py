@@ -11,7 +11,7 @@ from .anchors import anchor_of
 from .checks import ChecksReport, GradleChecks
 from .comments import CommentPublisher, InlineComment, PublishedComment, PublishedReview, inline_marker
 from .config import Settings
-from .context_builder import ReviewContext, build_context
+from .context_builder import ReviewContext, Surroundings, build_context
 from .diff import FileDiff, parse_diff
 from .evaluation import EvalSummary, load_cases, score
 from .file_selection import collect_files
@@ -45,7 +45,7 @@ from .report import (
 )
 from .reviewer import ReviewError, build_report, request_review
 from .skills import Skill, load_skills
-from .targets import PullRequestTarget, resolve_target
+from .targets import PullRequestTarget, linked_pull_requests, resolve_target
 from .threads import ReviewThread, ThreadClient
 
 type Confirm = Callable[[str], bool]
@@ -148,13 +148,31 @@ class ReviewPipeline:
     def resolve(self, reference: str, repository: str | None) -> PullRequestTarget:
         return resolve_target(reference, repository, self.settings, run_command)
 
-    def prepare(self, target: PullRequestTarget) -> PreparedReview:
+    def prepare(self, target: PullRequestTarget, paired: Sequence[PullRequestTarget] = ()) -> PreparedReview:
         skills = self._skills()
         loaded = self.loader.load(target)
         checks = self._checks(target, loaded) if loaded.files and self.settings.run_local_checks else None
-        context = self._context(target, loaded, skills, checks) if loaded.files else None
+        surroundings = Surroundings(checks, self._open_threads(target), self._paired(paired))
+        context = self._context(target, loaded, skills, surroundings) if loaded.files else None
+        self._suggest_paired(loaded, paired)
         saved = self._save(target, _preparation_files(loaded, context, checks))
         return PreparedReview(target, loaded, skills, checks, context, saved)
+
+    def _paired(self, targets: Sequence[PullRequestTarget]) -> tuple[LoadedPullRequest, ...]:
+        loaded = []
+        for target in targets:
+            self.notify(f"Reading the paired pull request {target}...")
+            loaded.append(self.loader.load(target))
+        return tuple(loaded)
+
+    def _suggest_paired(self, loaded: LoadedPullRequest, already: Sequence[PullRequestTarget]) -> None:
+        """The description usually names the other side of the task; following it is the user's call."""
+        self_target = PullRequestTarget(loaded.info.repository, loaded.info.number)
+        links = linked_pull_requests(loaded.info.body or "", self.settings.github_host, self_target)
+        linked = [target for target in links if target not in already]
+        if linked:
+            named = ", ".join(str(target) for target in linked)
+            self.notify(f"The description links {named}; add --paired to review the contract on both sides.")
 
     def review(self, prepared: PreparedReview, client: LlmClient) -> ReviewOutcome:
         if prepared.context is None:
@@ -385,10 +403,10 @@ class ReviewPipeline:
         target: PullRequestTarget,
         loaded: LoadedPullRequest,
         skills: tuple[Skill, ...],
-        checks: ChecksReport | None,
+        surroundings: Surroundings,
     ) -> ReviewContext:
         collected = collect_files(self.loader.git_cache, target, loaded)
-        return build_context(loaded, collected, skills, self.settings, checks, self._open_threads(target))
+        return build_context(loaded, collected, skills, self.settings, surroundings)
 
     def _open_threads(self, target: PullRequestTarget) -> tuple[ReviewThread, ...]:
         """What people have already said on the pull request; unreachable threads are not fatal."""

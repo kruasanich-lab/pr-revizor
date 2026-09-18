@@ -65,6 +65,23 @@ def resolve_target(
     return PullRequestTarget(local.name, number)
 
 
+def linked_pull_requests(text: str, host: str, self_target: PullRequestTarget) -> tuple[PullRequestTarget, ...]:
+    """Pull requests the text links to, in order, without repeats and without ``self_target``.
+
+    The text is a pull request description, which is untrusted: these are reported to the user as
+    something they may want to include, never fetched on their own.
+    """
+    pattern = rf"https?://{re.escape(host)}/([\w.-]+/[\w.-]+)/pull/(\d+)"
+    found: list[PullRequestTarget] = []
+    for repository, number in re.findall(pattern, text or "", re.IGNORECASE):
+        if not is_valid_repository(repository) or not 1 <= int(number) <= MAX_PULL_REQUEST_NUMBER:
+            continue
+        target = PullRequestTarget(repository, int(number))
+        if target != self_target and target not in found:
+            found.append(target)
+    return tuple(found)
+
+
 def _parse_reference(reference: str, host: str) -> tuple[str | None, int]:
     if match := re.fullmatch(r"#?(\d+)", reference):
         return None, _number(match[1])

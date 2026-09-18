@@ -4,7 +4,12 @@ import pytest
 
 from ru.kruasanich.pr_reviewer.config import Settings
 from ru.kruasanich.pr_reviewer.process import CommandResult
-from ru.kruasanich.pr_reviewer.targets import PullRequestTarget, TargetError, resolve_target
+from ru.kruasanich.pr_reviewer.targets import (
+    PullRequestTarget,
+    TargetError,
+    linked_pull_requests,
+    resolve_target,
+)
 
 
 def settings(tmp_path: Path) -> Settings:
@@ -103,3 +108,26 @@ def test_paths_ignore_the_case_of_the_repository_name() -> None:
 
     assert (target.owner, target.name) == ("ventrago", "dap-server")
     assert str(target) == "ventrago/DAP-Server#7701"
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        ("", []),
+        ("see https://github.com/ventrago/DAP-Server/pull/7728", ["ventrago/DAP-Server#7728"]),
+        (
+            "https://github.com/a/b/pull/1 and https://github.com/a/b/pull/1 again",
+            ["a/b#1"],
+        ),
+        ("https://github.com/ventrago/fns-service/pull/330", []),
+        ("https://github.com/a/b/issues/5 https://gitlab.com/a/b/pull/7", []),
+    ],
+    ids=["empty", "one link", "repeats collapse", "itself is skipped", "not a pull request of this host"],
+)
+def test_pull_requests_linked_from_a_description(body: str, expected: list[str]) -> None:
+    """The description is untrusted: these are offered to the user, never fetched on their own."""
+    self_target = PullRequestTarget("ventrago/fns-service", 330)
+
+    linked = linked_pull_requests(body, "github.com", self_target)
+
+    assert [str(target) for target in linked] == expected

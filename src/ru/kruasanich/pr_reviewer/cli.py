@@ -84,6 +84,13 @@ PublishFollowUpOption = Annotated[
         help="Answer and resolve the threads of fixed findings and post the follow-up review, after a confirmation.",
     ),
 ]
+PairedOption = Annotated[
+    list[str] | None,
+    typer.Option(
+        "--paired",
+        help="Pull request of the same task in another repository; repeatable. Its diff joins the context.",
+    ),
+]
 CasesFileOption = Annotated[
     Path | None,
     typer.Option("--cases", help="File of pull requests whose defects are known. Overrides CASES_FILE."),
@@ -149,6 +156,7 @@ def context(
     max_context_chars: MaxContextCharsOption = None,
     run_checks: RunChecksOption = False,
     check_task: CheckTaskOption = None,
+    paired: PairedOption = None,
     yes: YesOption = False,
 ) -> None:
     """Build the review context without calling the LLM."""
@@ -157,7 +165,7 @@ def context(
             ctx, **_context_overrides(skills_dir, skill, max_diff_chars, max_context_chars, run_checks, check_task)
         )
         pipeline = _pipeline(settings, yes)
-        prepared = pipeline.prepare(pipeline.resolve(pull_request, repo))
+        prepared = pipeline.prepare(pipeline.resolve(pull_request, repo), _paired_targets(pipeline, paired))
         console.print_preparation(prepared, settings)
 
 
@@ -179,6 +187,7 @@ def review(
     publish_inline: PublishInlineOption = False,
     event: EventOption = None,
     no_verify: NoVerifyOption = False,
+    paired: PairedOption = None,
 ) -> None:
     """Review a pull request with the LLM and save the reports. Publishing needs --publish-comment."""
     with _expected_failures():
@@ -192,7 +201,7 @@ def review(
         )
         client = CursorClient.from_settings(settings)
         pipeline = _pipeline(settings, yes)
-        prepared = pipeline.prepare(pipeline.resolve(pull_request, repo))
+        prepared = pipeline.prepare(pipeline.resolve(pull_request, repo), _paired_targets(pipeline, paired))
         console.print_preparation(prepared, settings)
         if prepared.context is None:
             console.notify("Nothing to review: the diff is empty.")
@@ -352,6 +361,10 @@ def _publish_follow_up(
         return
     publication = pipeline.publish_follow_up(target, report, outcome.new_commits, pipeline.saved_diff(target), event)
     console.print_follow_up_publication(publication)
+
+
+def _paired_targets(pipeline: ReviewPipeline, paired: Sequence[str] | None) -> tuple[PullRequestTarget, ...]:
+    return tuple(pipeline.resolve(reference, None) for reference in paired or ())
 
 
 def _context_overrides(

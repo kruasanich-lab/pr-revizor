@@ -102,6 +102,24 @@ def no_tools() -> str:
     return resource("prompts/no-tools.md")
 
 
+def paired_pull_requests(paired: Sequence[tuple[PullRequestInfo, TruncatedDiff]]) -> str:
+    """The other pull requests of the same task, so the contract can be read on both sides."""
+    if not paired:
+        return ""
+    blocks = [_paired_block(info, diff) for info, diff in paired]
+    return resource("prompts/paired.md") + "\n" + "\n".join(blocks)
+
+
+def _paired_block(info: PullRequestInfo, diff: TruncatedDiff) -> str:
+    warning = f"Warning: {diff_warning(diff)}\n\n" if diff.truncated else ""
+    return (
+        f"## {info.repository}#{info.number}: {info.title}\n\n"
+        f"- Branches: {info.head_branch} -> {info.base_branch}\n"
+        f"- Head commit: {info.head_sha}\n\n"
+        f"{warning}{diff.text}\n"
+    )
+
+
 def open_threads(threads: Sequence[ReviewThread]) -> str:
     """Review threads still open on the pull request, so the review does not repeat them."""
     unresolved = [thread for thread in threads if not thread.is_resolved and thread.comments]

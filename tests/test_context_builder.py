@@ -5,7 +5,7 @@ import pytest
 
 from ru.kruasanich.pr_reviewer import prompt_sections as sections
 from ru.kruasanich.pr_reviewer.config import Settings
-from ru.kruasanich.pr_reviewer.context_builder import WARNING_RESERVE, ContextError, build_context
+from ru.kruasanich.pr_reviewer.context_builder import WARNING_RESERVE, ContextError, Surroundings, build_context
 from ru.kruasanich.pr_reviewer.diff import parse_diff
 from ru.kruasanich.pr_reviewer.file_selection import (
     CollectedFiles,
@@ -205,12 +205,44 @@ def test_open_threads_reach_the_prompt_and_resolved_ones_do_not(tmp_path: Path) 
         "T2", True, False, "src/main/kotlin/Service.kt", 20, (ThreadComment("reviewer", "Закрыто"),), False
     )
 
-    prompt = build_context(loaded(), collected(), [], settings(tmp_path), None, [open_thread, done]).prompt
+    surroundings = Surroundings(threads=(open_thread, done))
+    prompt = build_context(loaded(), collected(), [], settings(tmp_path), surroundings).prompt
 
     assert "# What has already been said" in prompt
     assert "src/main/kotlin/Service.kt:12" in prompt
     assert "reviewer: Тут гонка" in prompt
     assert "Закрыто" not in prompt
+
+
+def paired_pull_request() -> LoadedPullRequest:
+    diff = (
+        "diff --git a/src/main/kotlin/Client.kt b/src/main/kotlin/Client.kt\n"
+        "--- a/src/main/kotlin/Client.kt\n+++ b/src/main/kotlin/Client.kt\n"
+        '@@ -5,2 +5,2 @@\n-    val status = "assigned"\n+    val status = "invited"\n'
+    )
+    info = INFO.model_copy(update={"number": 7728, "repository": "ventrago/DAP-Server", "title": "Client side"})
+    return LoadedPullRequest(info, diff, tuple(parse_diff(diff)), DiffSource.GITHUB)
+
+
+def test_the_diff_of_a_paired_pull_request_joins_the_prompt(tmp_path: Path) -> None:
+    """Each side is sensible on its own; the defect lives between them."""
+    surroundings = Surroundings(paired=(paired_pull_request(),))
+
+    prompt = build_context(loaded(), collected(), [], settings(tmp_path), surroundings).prompt
+
+    assert "# The other side of the same task" in prompt
+    assert "## ventrago/DAP-Server#7728: Client side" in prompt
+    assert '+    val status = "invited"' in prompt
+
+
+def test_paired_diffs_share_the_budget_and_do_not_starve_the_files(tmp_path: Path) -> None:
+    small = settings(tmp_path, MAX_CONTEXT_CHARS=WARNING_RESERVE + 12_000, MAX_DIFF_CHARS=1_000)
+    surroundings = Surroundings(paired=(paired_pull_request(), paired_pull_request()))
+
+    context = build_context(loaded(), collected(), [], small, surroundings)
+
+    assert len(context.prompt) <= small.max_context_chars
+    assert "# The other side of the same task" in context.prompt
 
 
 def test_without_open_threads_the_section_is_absent(tmp_path: Path) -> None:

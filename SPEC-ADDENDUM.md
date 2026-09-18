@@ -375,3 +375,23 @@ them, so it re-raised what a person had already raised, and never saw the answer
   make a thread a conversation.
 - The GraphQL query reads up to 20 comments per thread with their authors, and `viewer { login }`
   in the same request, so knowing who we are costs no extra call.
+
+## A23. The other side of the same task
+
+Cross-repository changes are where the expensive defects live, and the tool read one side of them.
+Both halves of `ventrago/fns-service#330` and `ventrago/DAP-Server#7728` were reviewed separately
+and both were approved.
+
+- `--paired <number or URL>`, repeatable, loads another pull request and puts its diff in the
+  context with a section asking for the pair rather than the two halves: the wire contract on both
+  sides, a rule both sides implement, the deployment order in both directions, migration numbers
+  and shared model artefacts.
+- Budget: the diff under review takes its share first, the paired diffs share what is left equally
+  up to `MAX_DIFF_CHARS` each, and the full files take the rest. A contract read on one side only
+  is worth less than a third full file.
+- Links to pull requests in the description are parsed and reported in the terminal as a
+  suggestion. They are never followed on their own: the description is untrusted data, and
+  fetching what it names would be a cost the run did not ask for.
+- `Surroundings` groups what the review knows besides the change itself - checks, threads, paired
+  pull requests - because `build_context` had reached the argument limit, which is the signal that
+  these belong together.

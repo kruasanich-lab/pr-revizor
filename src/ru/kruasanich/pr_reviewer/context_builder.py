@@ -72,19 +72,36 @@ class ReviewContext:
         return warnings
 
 
+@dataclass(frozen=True)
+class Surroundings:
+    """What the review knows besides the change itself, and what each of those costs the budget."""
+
+    checks: ChecksReport | None = None
+    """Results of the Gradle tasks run at the head commit."""
+    threads: tuple[ReviewThread, ...] = ()
+    """Review threads already open on the pull request."""
+    paired: tuple[LoadedPullRequest, ...] = ()
+    """Pull requests of the same task in other repositories."""
+
+
+NOTHING_ELSE = Surroundings()
+"""The change on its own: no checks were run, nothing is open on it, it has no other side."""
+
+
 def build_context(
     loaded: LoadedPullRequest,
     collected: CollectedFiles,
     skills: Sequence[Skill],
     settings: Settings,
-    checks: ChecksReport | None = None,
-    threads: Sequence[ReviewThread] = (),
+    surroundings: Surroundings = NOTHING_ELSE,
 ) -> ReviewContext:
     """Assemble the prompt in the order of the specification within ``MAX_CONTEXT_CHARS``.
 
-    The diff takes its share of the budget first (up to ``MAX_DIFF_CHARS``); full files fill the
-    rest by kind, whole files only.
+    The diff takes its share of the budget first (up to ``MAX_DIFF_CHARS``), then the diffs of the
+    paired pull requests, because a contract read on one side only is the defect this tool exists
+    to catch. Full files fill the rest by kind, whole files only.
     """
+    checks, threads = surroundings.checks, surroundings.threads
     masker = SecretMasker()
     head = "\n".join(
         [
@@ -108,10 +125,23 @@ def build_context(
     diff_budget = min(settings.max_diff_chars, budget - len(sections.diff_intro()))
     diff = truncate_diff([masker.numbered_diff(file_diff) for file_diff in loaded.files], max(0, diff_budget))
     diff_text = sections.unified_diff(diff)
-    placed = place_files(collected, masker, budget - len(diff_text))
+    paired_text = _paired_text(surroundings.paired, masker, settings, budget - len(diff_text))
+    placed = place_files(collected, masker, budget - len(diff_text) - len(paired_text))
 
-    prompt = "\n".join([head, sections.full_files(placed.blocks, placed.omitted), diff_text, tail])
+    prompt = "\n".join([head, sections.full_files(placed.blocks, placed.omitted), diff_text, paired_text, tail])
     return ReviewContext(prompt, diff, placed.included, placed.omitted, collected.excluded, masker.count)
+
+
+def _paired_text(paired: Sequence[LoadedPullRequest], masker: SecretMasker, settings: Settings, budget: int) -> str:
+    """Each paired diff gets an equal share, so one large pull request cannot starve the others."""
+    if not paired or budget <= 0:
+        return ""
+    share = min(settings.max_diff_chars, budget // len(paired))
+    truncated = [
+        (item.info, truncate_diff([masker.numbered_diff(file_diff) for file_diff in item.files], max(0, share)))
+        for item in paired
+    ]
+    return sections.paired_pull_requests(truncated)
 
 
 @dataclass(frozen=True)

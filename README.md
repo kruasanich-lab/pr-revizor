@@ -146,7 +146,7 @@ Command line options win over environment variables, which win over `.env`.
 |---|---|
 | `pr-reviewer doctor [--skills-dir DIR] [--skill NAME]... [--model ID] [--model-param NAME=VALUE]... [--run-checks]` | Check Python, Git, GitHub CLI and its authentication, the `.env` file, the Cursor key and model, the skills, the current repository and `./gradlew`; with `--run-checks` also the JDKs and the Docker socket |
 | `pr-reviewer context <number or URL> [options]` | Build the review context without calling the LLM |
-| `pr-reviewer review <number or URL> [options]` | Review the pull request with the LLM and save the reports; nothing is published |
+| `pr-reviewer review <number or URL> [options] [--paired PR]... ` | Review the pull request with the LLM and save the reports; nothing is published |
 | `pr-reviewer recheck <number or URL> [options] [--publish] [--event EVENT]` | Re-check the saved review against the commits pushed since it; with `--publish`, answer and resolve the threads of fixed findings |
 | `pr-reviewer publish <number or URL> [--repo] [--yes] [--inline] [--event EVENT]` | Publish the review saved by an earlier run, without asking the model again |
 | `pr-reviewer eval [--cases FILE] [--review] [--model ID] [--yes]` | Score the saved reviews against pull requests whose defects are known; with `--review`, review them again first |
@@ -160,6 +160,7 @@ Command line options win over environment variables, which win over `.env`.
 | `--skill NAME` (repeatable) | `SKILLS` |
 | `--max-diff-chars N` | `MAX_DIFF_CHARS` |
 | `--max-context-chars N` | `MAX_CONTEXT_CHARS` |
+| `--paired <number or URL>` (repeatable) | adds the diff of a pull request of the same task |
 | `--model ID` (`review` only) | `CURSOR_MODEL` |
 | `--model-param NAME=VALUE` (`review` only, repeatable) | `CURSOR_MODEL_PARAMS` |
 | `--run-checks` | `RUN_LOCAL_CHECKS` |
@@ -289,6 +290,20 @@ line of every finding.
 - Every comment carries a marker with the revision, the file and the line. A second run of the same
   revision skips the comments that are already there, so repeating a review does not repeat the
   threads.
+
+### The other side of the same task
+
+Cross-repository changes are where the expensive defects live, because each side is sensible on its
+own. `--paired <number or URL>` (repeatable) adds the diff of another pull request to the context,
+with a section asking for the pair rather than the two halves: the wire contract on both sides, a
+rule both sides implement, the deployment order in both directions, migration numbers.
+
+The paired diffs are budgeted after the diff under review and before the full files, sharing what
+is left equally, so one large pull request cannot starve the others.
+
+Links to other pull requests in the description are reported in the terminal as a suggestion, never
+followed on their own: the description is untrusted, and fetching what it names would be a cost the
+run did not ask for.
 
 ### What people have already said
 
