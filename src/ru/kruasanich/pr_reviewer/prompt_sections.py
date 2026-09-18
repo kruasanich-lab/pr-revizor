@@ -102,6 +102,18 @@ def no_tools() -> str:
     return resource("prompts/no-tools.md")
 
 
+def part_of_change(number: int, total: int) -> str:
+    """Said out loud, so that what another part carries is not reported as missing from this one."""
+    return (
+        f"# Part {number} of {total}\n\n"
+        "This pull request is too large to read at once, so it is split by file and each part is "
+        "reviewed on its own. The files below are this part; the rest of the change is real and is "
+        "being read separately. Do not report something as missing because it is not in front of "
+        "you: a caller, a test or a migration you cannot see may well be in another part. Judge "
+        "what is here.\n"
+    )
+
+
 def paired_pull_requests(paired: Sequence[tuple[PullRequestInfo, TruncatedDiff]]) -> str:
     """The other pull requests of the same task, so the contract can be read on both sides."""
     if not paired:

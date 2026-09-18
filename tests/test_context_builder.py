@@ -5,7 +5,13 @@ import pytest
 
 from ru.kruasanich.pr_reviewer import prompt_sections as sections
 from ru.kruasanich.pr_reviewer.config import Settings
-from ru.kruasanich.pr_reviewer.context_builder import WARNING_RESERVE, ContextError, Surroundings, build_context
+from ru.kruasanich.pr_reviewer.context_builder import (
+    WARNING_RESERVE,
+    ContextError,
+    Surroundings,
+    build_context,
+    build_contexts,
+)
 from ru.kruasanich.pr_reviewer.diff import parse_diff
 from ru.kruasanich.pr_reviewer.file_selection import (
     CollectedFiles,
@@ -243,6 +249,48 @@ def test_paired_diffs_share_the_budget_and_do_not_starve_the_files(tmp_path: Pat
 
     assert len(context.prompt) <= small.max_context_chars
     assert "# The other side of the same task" in context.prompt
+
+
+def many_files(count: int, lines: int = 40) -> LoadedPullRequest:
+    diff = "".join(
+        f"diff --git a/src/main/kotlin/F{index}.kt b/src/main/kotlin/F{index}.kt\n"
+        f"--- a/src/main/kotlin/F{index}.kt\n+++ b/src/main/kotlin/F{index}.kt\n"
+        f"@@ -1,{lines} +1,{lines} @@\n" + "".join(f"+    val x{line} = {line}\n" for line in range(lines))
+        for index in range(count)
+    )
+    files = tuple(parse_diff(diff))
+    return LoadedPullRequest(INFO, diff, files, DiffSource.GITHUB)
+
+
+def test_a_change_that_fits_stays_one_prompt(tmp_path: Path) -> None:
+    contexts = build_contexts(loaded(), collected(), [], settings(tmp_path))
+
+    assert len(contexts) == 1
+    assert "# Part 1 of" not in contexts[0].prompt
+
+
+def test_a_change_too_large_is_split_instead_of_shortened(tmp_path: Path) -> None:
+    """The larger the change, the less of it used to be reviewed; now it costs more calls instead."""
+    large = many_files(10)
+    small = settings(tmp_path, MAX_DIFF_CHARS=4_000, MAX_CONTEXT_CHARS=WARNING_RESERVE + 30_000)
+
+    contexts = build_contexts(large, CollectedFiles({}, {}, {}), [], small)
+
+    assert len(contexts) > 1
+    assert not any(context.diff.truncated for context in contexts)
+    assert [file for context in contexts for file in context.diff.omitted_files] == []
+    assert "# Part 1 of" in contexts[0].prompt
+
+
+def test_every_changed_file_lands_in_exactly_one_part(tmp_path: Path) -> None:
+    large = many_files(10)
+    small = settings(tmp_path, MAX_DIFF_CHARS=4_000, MAX_CONTEXT_CHARS=WARNING_RESERVE + 30_000)
+
+    contexts = build_contexts(large, CollectedFiles({}, {}, {}), [], small)
+
+    everything = "".join(context.diff.text for context in contexts)
+    for file_diff in large.files:
+        assert everything.count(f"diff --git a/{file_diff.file.path} ") == 1
 
 
 def test_without_open_threads_the_section_is_absent(tmp_path: Path) -> None:

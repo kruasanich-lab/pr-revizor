@@ -161,11 +161,11 @@ def _preparation_rows(prepared: PreparedReview, settings: Settings) -> list[tupl
     ]
     if prepared.checks is not None:
         rows.append(("Checks", ", ".join(f"{result.task} {result.status}" for result in prepared.checks.results)))
-    if prepared.context is not None:
-        context = prepared.context
+    for number, context in enumerate(prepared.contexts, start=1):
+        label = "Context" if len(prepared.contexts) == 1 else f"Part {number}/{len(prepared.contexts)}"
         rows.append(
             (
-                "Context",
+                label,
                 f"{len(context.prompt)} chars; {len(context.included_files)} full files, "
                 f"{len(context.omitted_files)} omitted, {len(context.excluded_files)} excluded",
             )

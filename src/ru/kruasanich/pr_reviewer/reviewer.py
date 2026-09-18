@@ -62,11 +62,43 @@ class ModelReview:
 
 def request_review(
     client: LlmClient,
+    prompts: tuple[str, ...],
+    verify: bool = False,
+    workspace: Path | None = None,
+) -> ModelReview:
+    """Review every part of the change and join the readings into one.
+
+    A change that fits is one prompt and reads as it always did. A change too large to send at
+    once arrives as several, each carrying its own files; they are read separately and their
+    findings are put together, so more work costs more calls instead of less review.
+
+    ``prompts`` is a tuple rather than a sequence on purpose: a bare string is a sequence of
+    characters, and passing one would read the review one letter at a time.
+    """
+    parts = [_read(client, prompt, verify, workspace) for prompt in prompts]
+    return parts[0] if len(parts) == 1 else _joined(parts)
+
+
+def _joined(parts: Sequence[ModelReview]) -> ModelReview:
+    """Parts carry different files, so their findings add up; the summaries are read together."""
+    first = parts[0].result
+    findings = [finding for part in parts for finding in part.result.findings]
+    summary = "\n\n".join(part.result.summary.strip() for part in parts if part.result.summary.strip())
+    return ModelReview(
+        first.model_copy(update={"findings": findings, "summary": summary}),
+        tuple(reply for part in parts for reply in part.replies),
+        tuple(finding for part in parts for finding in part.withdrawn),
+        tuple(finding for part in parts for finding in part.added),
+    )
+
+
+def _read(
+    client: LlmClient,
     prompt: str,
     verify: bool = False,
     workspace: Path | None = None,
 ) -> ModelReview:
-    """Ask for the review and, when ``verify`` is set, ask a second time for an independent reading.
+    """Read one prompt and, when ``verify`` is set, ask a second time for an independent reading.
 
     The second reading happens in a new conversation that is given the findings of the first and
     not the reasoning behind them. Asking the same conversation to defend what it has just argued
@@ -162,7 +194,7 @@ def parse_review(text: str) -> ReviewResult:
 
 def build_report(
     loaded: LoadedPullRequest,
-    context: ReviewContext,
+    contexts: Sequence[ReviewContext],
     review: ModelReview,
     model: str,
     settings: Settings,
@@ -182,7 +214,9 @@ def build_report(
         summary=review.result.summary,
         findings=findings,
         discarded=discarded,
-        coverage_warnings=[warning.render(labels(settings.review_language)) for warning in context.warnings],
+        coverage_warnings=[
+            warning.render(labels(settings.review_language)) for context in contexts for warning in context.warnings
+        ],
         tokens=build_tokens(replies),
         duration_seconds=sum(reply.duration_ms for reply in replies) / 1000,
     )

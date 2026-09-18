@@ -96,7 +96,7 @@ def test_invalid_answers_are_rejected(text: str, message: str) -> None:
 def test_valid_answer_needs_one_message() -> None:
     client = ScriptedClient([review_json([])])
 
-    review = request_review(client, "PROMPT")
+    review = request_review(client, ("PROMPT",))
 
     assert client.messages == ["PROMPT"]
     assert review.result.verdict is Verdict.COMMENT
@@ -105,7 +105,7 @@ def test_valid_answer_needs_one_message() -> None:
 def test_invalid_answer_is_retried_once_in_the_same_conversation() -> None:
     client = ScriptedClient(["not json", review_json([finding()])])
 
-    review = request_review(client, "PROMPT")
+    review = request_review(client, ("PROMPT",))
 
     assert client.messages == ["PROMPT", RETRY_MESSAGE]
     assert len(review.replies) == 2
@@ -116,7 +116,7 @@ def test_the_second_opinion_reads_the_code_without_the_first_argument() -> None:
     """A defence of an argument just read is not a check of it, so it gets a conversation of its own."""
     client = ScriptedClient([review_json([finding()]), review_json([finding()])])
 
-    request_review(client, "PROMPT", verify=True)
+    request_review(client, ("PROMPT",), verify=True)
 
     assert client.conversations == 2
     second = client.messages[1]
@@ -129,7 +129,7 @@ def test_the_second_opinion_reads_the_code_without_the_first_argument() -> None:
 def test_a_finding_the_second_opinion_does_not_repeat_is_withdrawn() -> None:
     client = ScriptedClient([review_json([finding()]), review_json([])])
 
-    review = request_review(client, "PROMPT", verify=True)
+    review = request_review(client, ("PROMPT",), verify=True)
 
     assert review.result.findings == []
     assert [item.title for item in review.withdrawn] == ["Проблема"]
@@ -139,7 +139,7 @@ def test_a_finding_only_the_second_opinion_reports_is_added() -> None:
     """Silence is a claim about the code, so the second reading is asked for one even after it."""
     client = ScriptedClient([review_json([]), review_json([finding(title="Пропущенное")])])
 
-    review = request_review(client, "PROMPT", verify=True)
+    review = request_review(client, ("PROMPT",), verify=True)
 
     assert client.conversations == 2
     assert [item.title for item in review.result.findings] == ["Пропущенное"]
@@ -151,7 +151,7 @@ def test_the_same_defect_reported_at_a_nearby_line_is_one_finding() -> None:
         [review_json([finding(start_line=41, end_line=42)]), review_json([finding(start_line=45, end_line=45)])]
     )
 
-    review = request_review(client, "PROMPT", verify=True)
+    review = request_review(client, ("PROMPT",), verify=True)
 
     assert [item.start_line for item in review.result.findings] == [45]
     assert (review.withdrawn, review.added) == ((), ())
@@ -166,7 +166,7 @@ def test_the_summary_stays_that_of_the_full_reading() -> None:
         ]
     )
 
-    review = request_review(client, "PROMPT", verify=True)
+    review = request_review(client, ("PROMPT",), verify=True)
 
     assert review.result.summary == "Полный разбор"
     assert review.result.verdict is Verdict.COMMENT
@@ -181,7 +181,7 @@ def test_a_failed_re_check_keeps_the_review_it_was_checking(failure: Exception) 
     """The first answer is a complete, paid-for review; the second call failing is not a reason to lose it."""
     client = ScriptedClient([review_json([finding()]), failure])
 
-    review = request_review(client, "PROMPT", verify=True)
+    review = request_review(client, ("PROMPT",), verify=True)
 
     assert [item.title for item in review.result.findings] == ["Проблема"]
     assert review.withdrawn == ()
@@ -191,7 +191,7 @@ def test_second_invalid_answer_fails_with_both_replies() -> None:
     client = ScriptedClient(["not json", "still not json"])
 
     with pytest.raises(ReviewError, match="after a retry: invalid JSON") as error:
-        request_review(client, "PROMPT")
+        request_review(client, ("PROMPT",))
 
     assert [reply.text for reply in error.value.replies] == ["not json", "still not json"]
 

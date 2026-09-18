@@ -203,7 +203,7 @@ def review(
         pipeline = _pipeline(settings, yes)
         prepared = pipeline.prepare(pipeline.resolve(pull_request, repo), _paired_targets(pipeline, paired))
         console.print_preparation(prepared, settings)
-        if prepared.context is None:
+        if not prepared.contexts:
             console.notify("Nothing to review: the diff is empty.")
             return
         outcome = pipeline.review(prepared, client)

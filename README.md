@@ -399,6 +399,11 @@ model's own verdict is kept as `model_verdict`.
 The command also warns when the pull request is not open, comes from a fork, or has an empty diff
 (then the model is not called).
 
+A pull request too large for one prompt is split by file into parts that each fit, one call per
+part, instead of being shortened to the budget. Each part says which part it is, so that a caller
+or a test in another part is not reported as missing, and its findings are joined with the rest.
+The context of a split run is saved as `context-1.txt`, `context-2.txt` and so on.
+
 When the diff is too large for the GitHub API (more than 300 files or 20,000 lines), it is built
 with `git diff base...head` from a partial clone in `CACHE_DIR`. The first fetch of a repository
 downloads its commit history without file contents (about a minute and 40 MB for a large

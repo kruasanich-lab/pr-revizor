@@ -11,7 +11,7 @@ from .anchors import anchor_of
 from .checks import ChecksReport, GradleChecks
 from .comments import CommentPublisher, InlineComment, PublishedComment, PublishedReview, inline_marker
 from .config import Settings
-from .context_builder import ReviewContext, Surroundings, build_context
+from .context_builder import ReviewContext, Surroundings, build_contexts
 from .diff import FileDiff, parse_diff
 from .evaluation import EvalSummary, load_cases, score
 from .file_selection import collect_files
@@ -58,8 +58,8 @@ class PreparedReview:
     loaded: LoadedPullRequest
     skills: tuple[Skill, ...]
     checks: ChecksReport | None
-    context: ReviewContext | None
-    """``None`` when the diff is empty."""
+    contexts: tuple[ReviewContext, ...]
+    """One prompt, or several when the change is too large to send at once; empty for an empty diff."""
     saved: tuple[Path, ...]
 
     @property
@@ -76,9 +76,10 @@ class PreparedReview:
             ),
         ]
         warnings = [message for applies, message in conditions if applies]
-        if self.context is not None:
-            # The terminal speaks English; the report follows REVIEW_LANGUAGE.
-            warnings += [warning.render(labels(DEFAULT_LANGUAGE)) for warning in self.context.warnings]
+        # The terminal speaks English; the report follows REVIEW_LANGUAGE.
+        warnings += [
+            warning.render(labels(DEFAULT_LANGUAGE)) for context in self.contexts for warning in context.warnings
+        ]
         if self.checks is not None:
             warnings += [
                 f"{result.task} could not run ({result.reason}); see {result.log_file}"
@@ -153,10 +154,10 @@ class ReviewPipeline:
         loaded = self.loader.load(target)
         checks = self._checks(target, loaded) if loaded.files and self.settings.run_local_checks else None
         surroundings = Surroundings(checks, self._open_threads(target), self._paired(paired))
-        context = self._context(target, loaded, skills, surroundings) if loaded.files else None
+        contexts = self._contexts(target, loaded, skills, surroundings) if loaded.files else ()
         self._suggest_paired(loaded, paired)
-        saved = self._save(target, _preparation_files(loaded, context, checks))
-        return PreparedReview(target, loaded, skills, checks, context, saved)
+        saved = self._save(target, _preparation_files(loaded, contexts, checks))
+        return PreparedReview(target, loaded, skills, checks, contexts, saved)
 
     def _paired(self, targets: Sequence[PullRequestTarget]) -> tuple[LoadedPullRequest, ...]:
         loaded = []
@@ -175,19 +176,21 @@ class ReviewPipeline:
             self.notify(f"The description links {named}; add --paired to review the contract on both sides.")
 
     def review(self, prepared: PreparedReview, client: LlmClient) -> ReviewOutcome:
-        if prepared.context is None:
+        if not prepared.contexts:
             raise ReviewError("The diff is empty; there is nothing to review", ())
+        parts = f" in {len(prepared.contexts)} parts" if len(prepared.contexts) > 1 else ""
         self.notify(
-            f"Reviewing {prepared.target} with {client.label}{self._exploring(prepared.loaded)}; "
+            f"Reviewing {prepared.target}{parts} with {client.label}{self._exploring(prepared.loaded)}; "
             "this can take several minutes..."
         )
+        prompts = tuple(context.prompt for context in prepared.contexts)
         try:
             with self._workspace(prepared.target, prepared.loaded) as workspace:
-                model_review = request_review(client, prepared.context.prompt, self.settings.verify_findings, workspace)
+                model_review = request_review(client, prompts, self.settings.verify_findings, workspace)
         except ReviewError as error:
             (raw,) = self._save(prepared.target, {"raw-response.txt": _answers(error.replies)})
             raise ReviewError(f"{error}. The answers are saved to {raw}", error.replies) from None
-        report = build_report(prepared.loaded, prepared.context, model_review, client.label, self.settings)
+        report = build_report(prepared.loaded, prepared.contexts, model_review, client.label, self.settings)
         saved = self._save(
             prepared.target,
             {
@@ -398,15 +401,15 @@ class ReviewPipeline:
         self.notify(f"Running Gradle {tasks} at {info.head_sha[:12]}; this can take a while...")
         return GradleChecks(self.settings, self.loader.git_cache).run_checks(target, info.base_sha, info.head_sha)
 
-    def _context(
+    def _contexts(
         self,
         target: PullRequestTarget,
         loaded: LoadedPullRequest,
         skills: tuple[Skill, ...],
         surroundings: Surroundings,
-    ) -> ReviewContext:
+    ) -> tuple[ReviewContext, ...]:
         collected = collect_files(self.loader.git_cache, target, loaded)
-        return build_context(loaded, collected, skills, self.settings, surroundings)
+        return build_contexts(loaded, collected, skills, self.settings, surroundings)
 
     def _open_threads(self, target: PullRequestTarget) -> tuple[ReviewThread, ...]:
         """What people have already said on the pull request; unreachable threads are not fatal."""
@@ -438,15 +441,21 @@ def _thread_of(
 
 def _preparation_files(
     loaded: LoadedPullRequest,
-    context: ReviewContext | None,
+    contexts: Sequence[ReviewContext],
     checks: ChecksReport | None,
 ) -> dict[str, str]:
     files = {"metadata.json": loaded.snapshot().model_dump_json(indent=2) + "\n", "diff.patch": loaded.diff}
-    if context is not None:
-        files |= {"context.txt": context.prompt, "validation.txt": checks_summary(checks)}
+    if contexts:
+        files |= {_context_file(number, len(contexts)): item.prompt for number, item in enumerate(contexts, start=1)}
+        files |= {"validation.txt": checks_summary(checks)}
     if checks is not None:
         files |= checks.logs
     return files
+
+
+def _context_file(number: int, total: int) -> str:
+    """A change that fits keeps the familiar name; a split one numbers its parts."""
+    return "context.txt" if total == 1 else f"context-{number}.txt"
 
 
 def _answers(replies: tuple[LlmReply, ...]) -> str:

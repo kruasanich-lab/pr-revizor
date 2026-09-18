@@ -10,7 +10,7 @@ from .checks import ChecksReport
 from .config import Settings
 from .diff import FileDiff, TruncatedDiff, annotate_line_numbers, truncate_diff
 from .errors import ReviewerError
-from .file_selection import CollectedFiles
+from .file_selection import CollectedFiles, FileKind
 from .masking import mask_secrets
 from .pull_requests import LoadedPullRequest
 from .skills import Skill
@@ -88,12 +88,84 @@ NOTHING_ELSE = Surroundings()
 """The change on its own: no checks were run, nothing is open on it, it has no other side."""
 
 
+@dataclass(frozen=True)
+class Part:
+    """One part of a change too large to send at once, so the model knows it is not seeing all of it."""
+
+    number: int
+    total: int
+
+
+def build_contexts(
+    loaded: LoadedPullRequest,
+    collected: CollectedFiles,
+    skills: Sequence[Skill],
+    settings: Settings,
+    surroundings: Surroundings = NOTHING_ELSE,
+) -> tuple[ReviewContext, ...]:
+    """The prompts to review this change: one, or several when one would have to drop part of it.
+
+    A pull request that does not fit used to be cut down to the budget: the diff was shortened and
+    whole files were left out, so the larger the change the less of it was reviewed. It is split
+    into parts instead, each of which fits and is read on its own. More work costs more calls,
+    which is the honest way round.
+    """
+    whole = build_context(loaded, collected, skills, settings, surroundings)
+    if not whole.diff.truncated and not whole.omitted_files:
+        return (whole,)
+    measure = SecretMasker()
+    sized = [(file_diff, len(measure.numbered_diff(file_diff).text)) for file_diff in loaded.files]
+    groups = _split_files(sized, whole.diff.budget)
+    if len(groups) < 2:
+        return (whole,)
+    return tuple(
+        build_context(
+            replace(loaded, files=group),
+            _files_of(collected, group),
+            skills,
+            settings,
+            surroundings,
+            Part(number, len(groups)),
+        )
+        for number, group in enumerate(groups, start=1)
+    )
+
+
+def _split_files(sized: Sequence[tuple[FileDiff, int]], budget: int) -> list[tuple[FileDiff, ...]]:
+    """Group the changed files so that each group fits, keeping the order of the diff.
+
+    A single file larger than the budget gets a group of its own and is still shortened there;
+    nothing else is taken down with it.
+    """
+    groups: list[tuple[FileDiff, ...]] = []
+    current: list[FileDiff] = []
+    used = 0
+    for file_diff, size in sized:
+        if current and used + size > budget:
+            groups.append(tuple(current))
+            current, used = [], 0
+        current.append(file_diff)
+        used += size
+    if current:
+        groups.append(tuple(current))
+    return groups
+
+
+def _files_of(collected: CollectedFiles, group: Sequence[FileDiff]) -> CollectedFiles:
+    """The full files of one group, plus the guides, which belong to every part."""
+    paths = {file_diff.file.path for file_diff in group}
+    kept = {path: kind for path, kind in collected.kinds.items() if path in paths or kind is FileKind.GUIDE}
+    contents = {path: collected.contents[path] for path in kept if path in collected.contents}
+    return CollectedFiles(contents, kept, collected.excluded)
+
+
 def build_context(
     loaded: LoadedPullRequest,
     collected: CollectedFiles,
     skills: Sequence[Skill],
     settings: Settings,
     surroundings: Surroundings = NOTHING_ELSE,
+    part: Part | None = None,
 ) -> ReviewContext:
     """Assemble the prompt in the order of the specification within ``MAX_CONTEXT_CHARS``.
 
@@ -107,6 +179,7 @@ def build_context(
         [
             sections.system_prompt(),
             sections.metadata(loaded.info),
+            sections.part_of_change(part.number, part.total) if part else "",
             sections.exploration() if settings.explore_repository else sections.no_tools(),
             sections.rules(skills),
             sections.validation(checks),

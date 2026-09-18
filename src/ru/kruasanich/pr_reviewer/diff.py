@@ -44,6 +44,8 @@ class TruncatedDiff:
     text: str
     omitted_files: tuple[str, ...]
     partial_files: tuple[str, ...]
+    budget: int = 0
+    """The room the diff had; what a part of a split change has to fit into."""
 
     @property
     def truncated(self) -> bool:
@@ -97,7 +99,7 @@ def truncate_diff(files: Sequence[FileDiff], max_chars: int) -> TruncatedDiff:
         parts.append(chunk)
         remaining -= len(chunk)
         partial.append(file_diff.file.path)
-    return TruncatedDiff("".join(parts), tuple(omitted), tuple(partial))
+    return TruncatedDiff("".join(parts), tuple(omitted), tuple(partial), max_chars)
 
 
 def _fitting_hunks(file_diff: FileDiff, budget: int) -> list[Hunk]:

@@ -395,3 +395,27 @@ and both were approved.
 - `Surroundings` groups what the review knows besides the change itself - checks, threads, paired
   pull requests - because `build_context` had reached the argument limit, which is the signal that
   these belong together.
+
+## A24. A large change costs more calls, not less review
+
+A pull request that did not fit the budget was cut down to it: the diff was shortened and whole
+files were left out, so the larger the change the less of it was reviewed, and the warning about
+it was the only trace.
+
+- `build_contexts` returns one prompt when everything fits, and otherwise splits the changed files
+  into groups that each fit, one prompt per group. The groups keep the order of the diff. A single
+  file larger than the budget gets a group of its own and is still shortened there, but it no
+  longer takes the rest of the change down with it.
+- Each part carries the full instructions, skills, threads and paired diffs: that repetition is
+  the price of the split, and it is smaller than the alternative of not reading half the change.
+- The prompt says which part it is and that the rest is real and being read separately, so that a
+  caller, a test or a migration in another part is not reported as missing.
+- The parts are read in separate conversations and their findings are put together; the second
+  opinion (A21) runs per part, against the files that part carries. A run of N parts costs 2N
+  calls where a run that fits costs two.
+- Reports: `context.txt` for a change that fits, `context-1.txt`, `context-2.txt` for a split one.
+  Coverage warnings are collected from every part.
+
+Not done here: fanning out by review dimension, one call per topic over the same code. That is a
+bet on recall at N times the tokens, and it should be made when the evaluation set (A19) can
+measure whether it pays.
