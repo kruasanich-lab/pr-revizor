@@ -664,6 +664,35 @@ def save_review(directory: Path, head_sha: str, *findings: dict[str, object]) ->
     (directory / "review.json").write_text(json.dumps(report), encoding="utf-8")
 
 
+def save_cases(home: Path, *marked: dict[str, object]) -> None:
+    case = {"url": "https://github.com/ventrago/dap-pay/pull/592", "head_sha": "a" * 40, "marked": list(marked)}
+    payload = {"cases": [case]}
+    (home / "cases.json").write_text(json.dumps(payload), encoding="utf-8")
+
+
+def test_eval_scores_the_saved_review_against_the_known_defects(tmp_path: Path) -> None:
+    save_review(tmp_path / "reports" / "ventrago" / "dap-pay" / "pr-592", "a" * 40, FINDING)
+    save_cases(
+        tmp_path,
+        {"id": "E1", "mark": "defect", "summary": "Потеря данных", "file": "src/A.kt", "start_line": 1},
+        {"id": "E2", "mark": "defect", "summary": "Нет индекса", "file": "src/B.kt", "start_line": 10},
+    )
+
+    result = runner.invoke(cli.app, ["eval"])
+
+    assert result.exit_code == 0, result.output
+    assert "found   E1 src/A.kt:1  Потеря данных" in result.output
+    assert "missed  E2 src/B.kt:10  Нет индекса" in result.output
+    assert "1/2 known defects found (50%)" in result.output
+
+
+def test_eval_without_a_case_file_says_where_it_is_expected(tmp_path: Path) -> None:
+    result = runner.invoke(cli.app, ["eval"])
+
+    assert result.exit_code == 1
+    assert "No evaluation cases" in result.output
+
+
 def follow_up_answer(*revisions: dict[str, object], new_findings: list[dict[str, object]] | None = None) -> str:
     return json.dumps(
         {"summary": "Одно закрыто, одно нет", "revisions": list(revisions), "new_findings": new_findings or []}

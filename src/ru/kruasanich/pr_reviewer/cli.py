@@ -14,6 +14,7 @@ from .config import ConfigError, Settings, load_settings, remove_secrets_from_en
 from .diff import FileDiff
 from .doctor import Doctor, Status
 from .errors import ReviewerError
+from .evaluation import load_cases
 from .llm.cursor_client import CursorClient
 from .models import FindingState, ReviewEvent, ReviewReport
 from .pipeline import FollowUpOutcome, ReviewPipeline
@@ -82,6 +83,14 @@ PublishFollowUpOption = Annotated[
         "--publish",
         help="Answer and resolve the threads of fixed findings and post the follow-up review, after a confirmation.",
     ),
+]
+CasesFileOption = Annotated[
+    Path | None,
+    typer.Option("--cases", help="File of pull requests whose defects are known. Overrides CASES_FILE."),
+]
+ReviewCasesOption = Annotated[
+    bool,
+    typer.Option("--review", help="Review every case again before scoring; costs one full run per case."),
 ]
 EventOption = Annotated[
     ReviewEvent | None,
@@ -237,6 +246,33 @@ def recheck(
         console.print_follow_up(outcome)
         if publish:
             _publish_follow_up(pipeline, target, outcome, assume_yes=yes, event=settings.review_event)
+
+
+@app.command(name="eval")
+def evaluate(
+    ctx: typer.Context,
+    cases_file: CasesFileOption = None,
+    review: ReviewCasesOption = False,
+    model: ModelOption = None,
+    model_param: ModelParamOption = None,
+    yes: YesOption = False,
+) -> None:
+    """Score the saved reviews against pull requests whose defects are known. --review re-runs them first."""
+    with _expected_failures():
+        settings = _settings(ctx, CASES_FILE=cases_file, CURSOR_MODEL=model, CURSOR_MODEL_PARAMS=model_param)
+        pipeline = _pipeline(settings, yes)
+        client = _client_for_cases(settings, assume_yes=yes) if review else None
+        if review and client is None:
+            return
+        console.print_evaluation(pipeline.evaluate(client))
+
+
+def _client_for_cases(settings: Settings, assume_yes: bool) -> CursorClient | None:
+    """Reviewing every case costs a full run each, so the number of them is said before any is started."""
+    cases = load_cases(settings.cases_file)
+    client = CursorClient.from_settings(settings)
+    question = f"Review {len(cases)} pull requests again with {client.label}?"
+    return client if console.confirmation(assume_yes)(question) else None
 
 
 @app.command()

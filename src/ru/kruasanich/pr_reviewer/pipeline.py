@@ -13,6 +13,7 @@ from .comments import CommentPublisher, InlineComment, PublishedComment, Publish
 from .config import Settings
 from .context_builder import ReviewContext, build_context
 from .diff import FileDiff, parse_diff
+from .evaluation import EvalSummary, load_cases, score
 from .file_selection import collect_files
 from .follow_up import (
     NewCommits,
@@ -27,6 +28,7 @@ from .process import run_command
 from .pull_requests import LoadedPullRequest, PullRequestLoader
 from .report import (
     DEFAULT_LANGUAGE,
+    MissingReportError,
     checks_summary,
     labels,
     load_diff,
@@ -225,6 +227,24 @@ class ReviewPipeline:
     def saved_report(self, target: PullRequestTarget) -> ReviewReport:
         """The review of an earlier run, so that it can be published without asking the model again."""
         return load_report(report_directory(self.settings.reports_dir, target))
+
+    def evaluate(self, client: LlmClient | None = None) -> EvalSummary:
+        """Score the saved reviews against the known defects; with ``client``, review the cases first."""
+        cases = load_cases(self.settings.cases_file)
+        reports = []
+        for case in cases:
+            target = self.resolve(case.url, None)
+            if client is not None:
+                self.review(self.prepare(target), client)
+            reports.append(self._scoreable_report(target))
+        return score(cases, reports)
+
+    def _scoreable_report(self, target: PullRequestTarget) -> ReviewReport | None:
+        """A missing review is a case to run, not a failure of the whole evaluation."""
+        try:
+            return self.saved_report(target)
+        except MissingReportError:
+            return None
 
     def publish_comment(self, target: PullRequestTarget, body: str) -> PublishedComment:
         """Create the comment of this tool for the pull request, or update the one from an earlier review."""

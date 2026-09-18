@@ -10,6 +10,7 @@ import typer
 
 from .config import Settings
 from .doctor import CheckResult, Status
+from .evaluation import CaseScore, CaseState, EvalSummary, Mark, MarkedFinding
 from .models import DiffSource, FileStatus, FindingState, ReviewReport, Severity, TokenCounts
 from .pipeline import (
     Confirm,
@@ -210,6 +211,67 @@ def _model_usage(report: ReviewReport) -> str:
 
 def _tokens(tokens: TokenCounts | None) -> str:
     return f", {tokens.input} input / {tokens.output} output tokens" if tokens else ""
+
+
+def print_evaluation(summary: EvalSummary) -> None:
+    """The score, then every case, so that a number is never the only thing on screen."""
+    for score in summary.scores:
+        _print_case(score)
+    typer.echo("")
+    _print_rows(
+        [
+            ("Cases", _case_counts(summary)),
+            ("Recall", _recall(summary)),
+            ("Noise", f"{summary.repeated_noise} rejected findings reported again"),
+            (
+                "Unexplained",
+                f"{summary.unexplained} findings match nothing marked; read them and mark each as a defect or as noise",
+            ),
+        ]
+    )
+
+
+def _print_case(score: CaseScore) -> None:
+    typer.echo("")
+    if score.state is CaseState.MISSING:
+        typer.echo(f"{score.case.url}  no saved review; run `pr-reviewer review` for it")
+        return
+    if score.state is CaseState.STALE:
+        reviewed = (score.reviewed_sha or "?")[:12]
+        typer.echo(f"{score.case.url}  reviewed at {reviewed}, marked at {score.case.head_sha[:12]}")
+        return
+    typer.echo(f"{score.case.url}  {score.case.head_sha[:12]}")
+    for match in score.matches:
+        marked = match.marked
+        state = "missed " if match.found is None else ("found  " if marked.mark is Mark.DEFECT else "noise  ")
+        typer.echo(f"  {state} {marked.id} {marked.file}{_marked_lines(marked)}  {marked.summary}")
+        if match.found is not None:
+            typer.echo(f"          -> {match.found.id} [{match.found.severity}] {match.found.title}")
+    for finding in score.unexplained:
+        typer.echo(f"  new     {finding.id} [{finding.severity}] {location(finding)}  {finding.title}")
+
+
+def _marked_lines(marked: MarkedFinding) -> str:
+    if marked.start_line is None:
+        return ""
+    end = marked.end_line or marked.start_line
+    return f":{marked.start_line}" if end == marked.start_line else f":{marked.start_line}-{end}"
+
+
+def _case_counts(summary: EvalSummary) -> str:
+    states = Counter(score.state for score in summary.scores)
+    described = {
+        CaseState.SCORED: "scored",
+        CaseState.MISSING: "without a review",
+        CaseState.STALE: "at another revision",
+    }
+    return ", ".join(f"{states[state]} {described[state]}" for state in CaseState if states[state]) or "none"
+
+
+def _recall(summary: EvalSummary) -> str:
+    if summary.recall is None:
+        return "no case could be scored"
+    return f"{summary.found}/{summary.defects} known defects found ({summary.recall:.0%})"
 
 
 def _print_rows(rows: Sequence[tuple[str, str]]) -> None:

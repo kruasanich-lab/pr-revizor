@@ -149,6 +149,7 @@ Command line options win over environment variables, which win over `.env`.
 | `pr-reviewer review <number or URL> [options]` | Review the pull request with the LLM and save the reports; nothing is published |
 | `pr-reviewer recheck <number or URL> [options] [--publish] [--event EVENT]` | Re-check the saved review against the commits pushed since it; with `--publish`, answer and resolve the threads of fixed findings |
 | `pr-reviewer publish <number or URL> [--repo] [--yes] [--inline] [--event EVENT]` | Publish the review saved by an earlier run, without asking the model again |
+| `pr-reviewer eval [--cases FILE] [--review] [--model ID] [--yes]` | Score the saved reviews against pull requests whose defects are known; with `--review`, review them again first |
 
 `context` and `review` options:
 
@@ -366,6 +367,49 @@ service); later runs reuse it.
 Exit codes: `doctor` returns 1 when a check fails; `context` and `review` return 1 on GitHub,
 input, context or model errors; all commands return 2 when the configuration is invalid (for
 `review`, also when `CURSOR_API_KEY` or `CURSOR_MODEL` is missing).
+
+### Measuring the reviews
+
+A review tool cannot be improved by reading its own output: every change to a prompt reads like an
+improvement, and the runs that need attention are the ones that reported nothing. `eval` scores the
+saved reviews against pull requests whose defects somebody has already confirmed.
+
+The cases live in `CASES_FILE` (`~/.pr-reviewer/cases.json` by default), outside this repository,
+because they name real pull requests and real defects:
+
+```json
+{
+  "cases": [
+    {
+      "url": "https://github.com/acme/billing-service/pull/592",
+      "head_sha": "1dc874e2...",
+      "marked": [
+        {"id": "E1", "mark": "defect", "summary": "Повтор postIncome застревает в IN_PROGRESS",
+         "file": "src/main/kotlin/PayoutService.kt", "start_line": 419},
+        {"id": "N1", "mark": "noise", "summary": "Риск описан в PR и обработан",
+         "file": "src/main/kotlin/PayoutService.kt", "start_line": 88}
+      ]
+    }
+  ]
+}
+```
+
+A mark is either a `defect`, which a run is expected to find, or `noise`, a finding somebody read
+and rejected. `head_sha` pins the revision the marks were written against; a saved review of
+another revision is reported as such instead of being scored. Lines are optional: without them the
+mark matches anywhere in its file.
+
+What is measured, and what is not. **Recall** is: a marked defect either appears in the review or
+it does not. **Precision is not**, because a finding that matches nothing in the case is usually a
+defect nobody wrote down yet, not a mistake. Those are printed as `new` for a person to read and
+mark, and only a repeated `noise` is counted against the tool.
+
+Matching is by place, not by meaning: same file, and line ranges within ten lines of each other,
+with each reported finding used at most once. A review can point at the right line for the wrong
+reason, so the report prints both texts of every pair and the score is evidence, not a verdict.
+
+`eval` reads the reviews already on disk. `--review` runs each case again first, which costs a full
+review per case and asks before starting.
 
 ## Tests
 

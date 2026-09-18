@@ -75,6 +75,8 @@ class Settings(BaseModel):
     repository_path: Path = Field(default=Path(), alias="REPOSITORY_PATH")
     reports_dir: Path = Field(default=Path("reports"), alias="REPORTS_DIR")
     cache_dir: Path = Field(default=Path("cache"), alias="CACHE_DIR")
+    cases_file: Path = Field(default=Path("cases.json"), alias="CASES_FILE")
+    """Pull requests whose defects are known, used by `eval`; it names real code, so it lives here."""
 
     skills_dir: Path | None = Field(default=None, alias="SKILLS_DIR")
     skills: tuple[str, ...] = Field(default=(), alias="SKILLS")
@@ -155,6 +157,7 @@ def load_settings(
             "repository_path": settings.repository_path.expanduser().resolve(),
             "reports_dir": home / settings.reports_dir.expanduser(),
             "cache_dir": home / settings.cache_dir.expanduser(),
+            "cases_file": home / settings.cases_file.expanduser(),
             "skills_dir": settings.skills_dir.expanduser().resolve() if settings.skills_dir else None,
         }
     )
