@@ -63,6 +63,8 @@ def isolated_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         "EXPLORE_REPOSITORY",
     ):
         monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(StubGitCache, "delta", "")
+    monkeypatch.setattr(StubGitCache, "rewritten", False)
 
 
 def stub_doctor(monkeypatch: pytest.MonkeyPatch, results: list[CheckResult]) -> None:
@@ -130,6 +132,8 @@ def stub_loader(monkeypatch: pytest.MonkeyPatch, diff: str, **info_changes: obje
 class StubGitCache:
     delta: ClassVar[str] = ""
     """The diff of the commits pushed after the saved review, used by `recheck`."""
+    rewritten: ClassVar[bool] = False
+    """Whether the branch was rebased or amended since the saved review."""
 
     @contextmanager
     def worktree(self, target: PullRequestTarget, base_sha: str, head_sha: str) -> Iterator[Path]:
@@ -141,6 +145,12 @@ class StubGitCache:
 
     def diff(self, target: PullRequestTarget, base_sha: str, head_sha: str) -> str:
         return StubGitCache.delta
+
+    def changes_between(self, target: PullRequestTarget, old_sha: str, new_sha: str) -> str:
+        return StubGitCache.delta
+
+    def builds_on(self, target: PullRequestTarget, old_sha: str, new_sha: str) -> bool:
+        return not StubGitCache.rewritten
 
 
 def test_context_saves_metadata_and_diff(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -685,6 +695,24 @@ def test_recheck_states_every_earlier_finding_and_saves_the_report(
     assert "исправлено" in (directory / "follow-up.md").read_text(encoding="utf-8")
     # The re-check judges the code at the new head, so it must be told how it may reach that code.
     assert "# The repository" in (directory / "follow-up-context.txt").read_text(encoding="utf-8")
+
+
+def test_a_rewritten_branch_is_named_to_the_user_and_to_the_model(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_llm: type[FakeLlmClient]
+) -> None:
+    """After a rebase the diff also carries the base branch, and neither side may read it as new work."""
+    directory = tmp_path / "reports" / "ventrago" / "dap-pay" / "pr-592"
+    save_review(directory, "a" * 40, FINDING)
+    stub_loader(monkeypatch, DIFF)
+    monkeypatch.setattr(StubGitCache, "delta", NEW_COMMITS_DIFF)
+    monkeypatch.setattr(StubGitCache, "rewritten", True)
+    fake_llm.answers = [follow_up_answer({"id": "F1", "state": "fixed", "evidence": "закрыто"})]
+
+    result = runner.invoke(cli.app, ["recheck", "592", "--repo", "ventrago/dap-pay"])
+
+    assert result.exit_code == 0, result.output
+    assert "The branch was rewritten since aaaaaaaaaaaa" in result.output
+    assert "what the rebase brought in" in (directory / "follow-up-context.txt").read_text(encoding="utf-8")
 
 
 def test_a_finding_the_recheck_says_nothing_about_stays_open(

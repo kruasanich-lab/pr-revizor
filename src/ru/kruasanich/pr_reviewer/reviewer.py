@@ -15,7 +15,7 @@ from .config import Settings
 from .context_builder import ReviewContext
 from .diff import FileDiff
 from .errors import ReviewerError
-from .llm import Conversation, LlmClient, LlmReply
+from .llm import Conversation, LlmClient, LlmError, LlmReply
 from .models import (
     DiscardedFinding,
     Finding,
@@ -78,8 +78,10 @@ def request_review(
             return ModelReview(result, tuple(replies))
         try:
             verified = _ask(conversation, VERIFICATION_MESSAGE, replies, retry_on_invalid=False)
-        except ReviewError:
-            # An unusable re-check must not lose the review; the findings stay as they were.
+        except (ReviewError, LlmError):
+            # The review of the first answer is complete and paid for. Neither an unusable re-check
+            # nor a failure of the call that carries it - a timeout, a rate limit, a lost
+            # connection - is a reason to lose it; the findings stay as they were.
             return ModelReview(result, tuple(replies))
         kept = {finding.id for finding in verified.findings}
         withdrawn = tuple(finding for finding in result.findings if finding.id not in kept)

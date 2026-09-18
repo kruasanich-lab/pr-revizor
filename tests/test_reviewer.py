@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from ru.kruasanich.pr_reviewer.diff import parse_diff
-from ru.kruasanich.pr_reviewer.llm import LlmReply
+from ru.kruasanich.pr_reviewer.llm import LlmError, LlmReply
 from ru.kruasanich.pr_reviewer.models import Finding, Severity, Verdict
 from ru.kruasanich.pr_reviewer.reviewer import (
     RETRY_MESSAGE,
@@ -53,7 +53,7 @@ def review_json(findings: list[Finding], verdict: str = "comment") -> str:
 class ScriptedClient:
     model = "test-model"
 
-    def __init__(self, answers: list[str]) -> None:
+    def __init__(self, answers: list[str | Exception]) -> None:
         self.answers = answers
         self.messages: list[str] = []
         self.workspace: Path | None = None
@@ -65,7 +65,10 @@ class ScriptedClient:
 
     def send(self, message: str) -> LlmReply:
         self.messages.append(message)
-        return LlmReply(self.answers.pop(0), input_tokens=100, output_tokens=10, duration_ms=1500)
+        answer = self.answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return LlmReply(answer, input_tokens=100, output_tokens=10, duration_ms=1500)
 
 
 def test_plain_and_fenced_json_are_parsed() -> None:
@@ -105,6 +108,21 @@ def test_invalid_answer_is_retried_once_in_the_same_conversation() -> None:
     assert client.messages == ["PROMPT", RETRY_MESSAGE]
     assert len(review.replies) == 2
     assert len(review.result.findings) == 1
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [LlmError("the model did not answer in time"), ReviewError("not review JSON", ())],
+    ids=["call failed", "answer unusable"],
+)
+def test_a_failed_re_check_keeps_the_review_it_was_checking(failure: Exception) -> None:
+    """The first answer is a complete, paid-for review; the second call failing is not a reason to lose it."""
+    client = ScriptedClient([review_json([finding()]), failure])
+
+    review = request_review(client, "PROMPT", verify=True)
+
+    assert [item.title for item in review.result.findings] == ["Проблема"]
+    assert review.withdrawn == ()
 
 
 def test_second_invalid_answer_fails_with_both_replies() -> None:

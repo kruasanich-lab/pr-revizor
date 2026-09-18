@@ -140,9 +140,13 @@ class _CursorConversation:
             result = run.wait()
         finally:
             timer.cancel()
-        if timed_out.is_set():
-            raise LlmError(f"The model did not answer within {self.timeout_seconds:g} seconds (LLM_TIMEOUT_SECONDS)")
+        # A finished run is used even when the timer fired while it was finishing: the answer is
+        # complete and already paid for, and raising here would throw it away over a race.
         if result.status != "finished":
+            if timed_out.is_set():
+                raise LlmError(
+                    f"The model did not answer within {self.timeout_seconds:g} seconds (LLM_TIMEOUT_SECONDS)"
+                )
             raise LlmError(f"The Cursor run ended with status '{result.status}'")
         usage = result.usage
         return LlmReply(

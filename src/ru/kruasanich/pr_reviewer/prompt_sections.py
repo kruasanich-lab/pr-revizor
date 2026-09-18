@@ -118,10 +118,19 @@ def earlier_findings(findings: Sequence[Finding], head_sha: str) -> str:
     return f"# Earlier findings, written against {head_sha}\n\n" + "\n".join(blocks)
 
 
-def new_commits_diff(diff: TruncatedDiff, previous_head_sha: str, head_sha: str) -> str:
+def new_commits_diff(diff: TruncatedDiff, previous_head_sha: str, head_sha: str, rewritten: bool = False) -> str:
     warning = f"Warning: {diff_warning(diff)}\n\n" if diff.truncated else ""
+    rebase = (
+        "The branch was rewritten since the earlier review, so this diff also carries what the "
+        "rebase brought in from the base branch. Changes the author did not make are not their "
+        "new work, and a defect that arrives with the base branch is not introduced by this "
+        "pull request.\n\n"
+        if rewritten
+        else ""
+    )
     return (
-        f"# Diff of the new commits ({previous_head_sha[:12]}..{head_sha[:12]})\n\n{diff_intro()}{warning}{diff.text}"
+        f"# Diff of the new commits ({previous_head_sha[:12]}..{head_sha[:12]})\n\n"
+        f"{rebase}{diff_intro()}{warning}{diff.text}"
     )
 
 

@@ -80,6 +80,24 @@ def test_slow_run_is_cancelled_after_the_timeout() -> None:
     assert run.cancelled
 
 
+class RacingRun(FakeRun):
+    """A run that finishes at the very moment the timer fires: cancelling it comes too late."""
+
+    def wait(self) -> FakeResult:
+        time.sleep(0.05)
+        return self.result
+
+
+def test_an_answer_that_arrives_as_the_timer_fires_is_used() -> None:
+    """The answer is complete and already paid for; losing it to a race would cost a whole run."""
+    run = RacingRun(FakeResult())
+
+    reply = _CursorConversation(FakeAgent(run), timeout_seconds=0.01, api_key="key").send("prompt")
+
+    assert run.cancelled
+    assert reply.text == '{"verdict": "approve"}'
+
+
 def test_missing_key_or_model_is_reported(tmp_path: Path) -> None:
     with pytest.raises(ConfigError, match="run `pr-reviewer doctor`"):
         CursorClient.from_settings(Settings(home=tmp_path, CURSOR_API_KEY="key"))

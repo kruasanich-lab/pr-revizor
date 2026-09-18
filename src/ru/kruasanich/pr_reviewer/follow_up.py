@@ -44,6 +44,16 @@ class ModelFollowUp:
     replies: tuple[LlmReply, ...]
 
 
+@dataclass(frozen=True)
+class NewCommits:
+    """What the pull request gained since the revision the earlier review was written against."""
+
+    previous: ReviewReport
+    diff: tuple[FileDiff, ...]
+    rewritten: bool = False
+    """The branch no longer builds on the reviewed revision, so ``diff`` also carries the base branch."""
+
+
 def parse_follow_up(text: str) -> FollowUpResult:
     return parse_json_answer(text, FollowUpResult)
 
@@ -60,11 +70,11 @@ def build_follow_up_context(
     loaded: LoadedPullRequest,
     collected: CollectedFiles,
     skills: Sequence[Skill],
-    previous: ReviewReport,
-    new_commits: Sequence[FileDiff],
+    commits: NewCommits,
     settings: Settings,
 ) -> ReviewContext:
     """The prompt of a follow-up round: the earlier findings plus the diff of the new commits."""
+    previous, new_commits = commits.previous, commits.diff
     masker = SecretMasker()
     head = "\n".join(
         [
@@ -88,7 +98,7 @@ def build_follow_up_context(
         [masker.numbered_diff(file_diff) for file_diff in new_commits],
         max(0, min(settings.max_diff_chars, budget)),
     )
-    diff_text = sections.new_commits_diff(diff, previous.head_sha, loaded.info.head_sha)
+    diff_text = sections.new_commits_diff(diff, previous.head_sha, loaded.info.head_sha, commits.rewritten)
     placed = place_files(collected, masker, budget - len(diff_text))
     prompt = "\n".join([head, sections.full_files(placed.blocks, placed.omitted), diff_text, tail])
     return ReviewContext(prompt, diff, placed.included, placed.omitted, collected.excluded, masker.count)
@@ -96,14 +106,14 @@ def build_follow_up_context(
 
 def build_follow_up_report(
     loaded: LoadedPullRequest,
-    previous: ReviewReport,
-    new_commits: Sequence[FileDiff],
+    commits: NewCommits,
     follow_up: ModelFollowUp,
     model: str,
     settings: Settings,
 ) -> FollowUpReport:
-    """Pair every earlier finding with its state; new findings must touch the new commits."""
-    new_findings, discarded = normalize_findings(follow_up.result.new_findings, new_commits, settings.min_confidence)
+    """Pair every earlier finding with its state; new findings are normalized against the new work."""
+    previous = commits.previous
+    new_findings, discarded = normalize_findings(follow_up.result.new_findings, commits.diff, settings.min_confidence)
     renumbered = [finding.model_copy(update={"id": f"N{index}"}) for index, finding in enumerate(new_findings, start=1)]
     return FollowUpReport(
         repository=loaded.info.repository,

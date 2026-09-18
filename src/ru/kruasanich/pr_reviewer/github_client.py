@@ -81,7 +81,15 @@ class DiffTooLargeError(GitHubError):
 
 
 TRANSIENT_ERRORS = (RateLimitError, NetworkError)
-"""Failures that usually pass on their own."""
+"""Failures that usually pass on their own; safe to repeat for a call that only reads."""
+
+REJECTED_ERRORS = (RateLimitError,)
+"""Failures that mean GitHub refused the call before it took effect.
+
+A call that creates something - a review, a comment, a reply in a thread - may only be repeated
+after one of these. A network error or a timeout says nothing about whether GitHub applied the
+request: the answer was lost, not the request, and repeating it posts the thing twice.
+"""
 
 
 @dataclass(frozen=True)

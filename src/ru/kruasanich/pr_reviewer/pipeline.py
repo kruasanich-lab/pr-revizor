@@ -15,6 +15,7 @@ from .context_builder import ReviewContext, build_context
 from .diff import FileDiff, parse_diff
 from .file_selection import collect_files
 from .follow_up import (
+    NewCommits,
     UnchangedBranchError,
     build_follow_up_context,
     build_follow_up_report,
@@ -183,13 +184,23 @@ class ReviewPipeline:
                 f"{target} is still at {previous.head_sha[:12]}, the revision of the saved review: "
                 "there are no new commits to check"
             )
-        new_commits = tuple(parse_diff(self.loader.git_cache.diff(target, previous.head_sha, loaded.info.head_sha)))
-        if not new_commits:
+        cache = self.loader.git_cache
+        commits = NewCommits(
+            previous=previous,
+            diff=tuple(parse_diff(cache.changes_between(target, previous.head_sha, loaded.info.head_sha))),
+            rewritten=not cache.builds_on(target, previous.head_sha, loaded.info.head_sha),
+        )
+        if not commits.diff:
             raise UnchangedBranchError(
                 f"The commits after {previous.head_sha[:12]} change no files; there is nothing to check"
             )
-        collected = collect_files(self.loader.git_cache, target, loaded)
-        context = build_follow_up_context(loaded, collected, self._skills(), previous, new_commits, self.settings)
+        if commits.rewritten:
+            self.notify(
+                f"The branch was rewritten since {previous.head_sha[:12]}: what it now differs in also "
+                "contains whatever a rebase brought in from the base branch."
+            )
+        collected = collect_files(cache, target, loaded)
+        context = build_follow_up_context(loaded, collected, self._skills(), commits, self.settings)
         self.notify(
             f"Re-checking {len(previous.findings)} findings of {target} with {client.label}{self._exploring(loaded)}..."
         )
@@ -200,7 +211,7 @@ class ReviewPipeline:
         except ReviewError as error:
             (raw,) = self._save(target, {"follow-up-response.txt": _answers(error.replies)})
             raise ReviewError(f"{error}. The answers are saved to {raw}", error.replies) from None
-        report = build_follow_up_report(loaded, previous, new_commits, model_follow_up, client.label, self.settings)
+        report = build_follow_up_report(loaded, commits, model_follow_up, client.label, self.settings)
         saved += self._save(
             target,
             {
@@ -209,7 +220,7 @@ class ReviewPipeline:
                 "follow-up.md": render_follow_up_markdown(report, self.settings.review_language),
             },
         )
-        return FollowUpOutcome(report, saved, new_commits)
+        return FollowUpOutcome(report, saved, commits.diff)
 
     def saved_report(self, target: PullRequestTarget) -> ReviewReport:
         """The review of an earlier run, so that it can be published without asking the model again."""

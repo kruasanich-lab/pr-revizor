@@ -41,6 +41,34 @@ class GitCache:
             self.settings.fetch_timeout_seconds,
         ).stdout
 
+    def changes_between(self, target: PullRequestTarget, old_sha: str, new_sha: str) -> str:
+        """Return ``git diff old..new``: how the revision the reader saw differs from the one now.
+
+        Two dots, unlike ``diff``. The diff of a pull request asks what the branch adds to its
+        base, which is a three-dot question. This asks a different one, and three dots would answer
+        it from the merge base of the two revisions: after a rebase that is the old base commit, so
+        the whole pull request and everything the rebase pulled in would arrive as "the new work".
+        """
+        path = self.fetch(target, old_sha, new_sha)
+        return self._git(
+            path,
+            ["diff", "--no-color", "--no-ext-diff", "--find-renames", f"{old_sha}..{new_sha}"],
+            target,
+            self.settings.fetch_timeout_seconds,
+        ).stdout
+
+    def builds_on(self, target: PullRequestTarget, old_sha: str, new_sha: str) -> bool:
+        """Whether ``new_sha`` still has ``old_sha`` in its history: false after a rebase or an amend."""
+        path = self.fetch(target, old_sha, new_sha)
+        result = self.run(
+            ["git", "-C", str(path), "merge-base", "--is-ancestor", old_sha, new_sha],
+            timeout=self.settings.command_timeout_seconds,
+            env=github_environment(self.settings),
+        )
+        if result.returncode not in (0, 1):
+            raise classify_failure(result, target)
+        return result.returncode == 0
+
     def fetch(self, target: PullRequestTarget, base_sha: str, head_sha: str) -> Path:
         """Make sure both commits and their history are in the cache; return the cache repository path."""
         path = self.repository_path(target)

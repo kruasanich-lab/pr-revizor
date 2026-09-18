@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from .config import Settings
-from .github_client import TRANSIENT_ERRORS, GitHubError, classify_failure
+from .github_client import REJECTED_ERRORS, TRANSIENT_ERRORS, GitHubError, classify_failure
 from .github_env import github_environment
 from .process import CommandRunner, run_command
 from .retry import with_retries
@@ -82,9 +82,11 @@ class ThreadClient:
         return tuple(collected)
 
     def reply(self, target: PullRequestTarget, thread_id: str, body: str) -> None:
-        self._graphql(_REPLY_MUTATION, target, {"thread": thread_id, "body": body})
+        """A reply cannot be repeated blindly: a lost answer would leave the thread with two."""
+        self._graphql(_REPLY_MUTATION, target, {"thread": thread_id, "body": body}, REJECTED_ERRORS)
 
     def resolve(self, target: PullRequestTarget, thread_id: str) -> None:
+        """Resolving an already resolved thread changes nothing, so a repeat is harmless."""
         self._graphql(_RESOLVE_MUTATION, target, {"thread": thread_id})
 
     def _page(self, target: PullRequestTarget, cursor: str | None) -> dict[str, Any]:
@@ -97,7 +99,13 @@ class ThreadClient:
         except (json.JSONDecodeError, KeyError, TypeError):
             raise GitHubError(f"Unexpected response from the GitHub review threads API for {target}") from None
 
-    def _graphql(self, query: str, target: PullRequestTarget, variables: Mapping[str, object]) -> str:
+    def _graphql(
+        self,
+        query: str,
+        target: PullRequestTarget,
+        variables: Mapping[str, object],
+        retry_on: tuple[type[GitHubError], ...] = TRANSIENT_ERRORS,
+    ) -> str:
         arguments = ["api", "graphql", "-f", f"query={query}", *_variables(variables)]
 
         def call() -> str:
@@ -110,7 +118,7 @@ class ThreadClient:
                 raise classify_failure(result, target)
             return result.stdout
 
-        return with_retries(call, TRANSIENT_ERRORS, self.settings.retry_attempts, self.settings.retry_delay_seconds)
+        return with_retries(call, retry_on, self.settings.retry_attempts, self.settings.retry_delay_seconds)
 
 
 def _variables(variables: Mapping[str, object]) -> list[str]:

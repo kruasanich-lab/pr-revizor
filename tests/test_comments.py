@@ -130,6 +130,37 @@ def test_unexpected_api_response_is_an_error(tmp_path: Path) -> None:
         publisher(tmp_path, odd).publish(TARGET, "review body")
 
 
+class TimingOutGh(FakeGh):
+    """Every write times out: GitHub may or may not have applied it."""
+
+    def __call__(
+        self, args: list[str], *, timeout: float, env: dict[str, str] | None = None, input: str | None = None
+    ) -> CommandResult:
+        if "--method" in args and args[args.index("--method") + 1] == "POST":
+            self.calls.append((tuple(args), input))
+            return CommandResult(tuple(args), None, error="timed out", timed_out=True)
+        return super().__call__(args, timeout=timeout, env=env, input=input)
+
+
+def test_a_review_that_may_have_been_posted_is_not_posted_again(tmp_path: Path) -> None:
+    """A lost answer says nothing about whether GitHub applied the call; a repeat would duplicate the review."""
+    gh = TimingOutGh()
+
+    with pytest.raises(GitHubError, match="did not respond in time"):
+        publisher(tmp_path, gh).publish_review(TARGET, "a" * 40, "body", [])
+
+    assert gh.methods() == ["POST"]
+
+
+def test_a_comment_that_may_have_been_posted_is_not_posted_again(tmp_path: Path) -> None:
+    gh = TimingOutGh()
+
+    with pytest.raises(GitHubError, match="did not respond in time"):
+        publisher(tmp_path, gh).publish(TARGET, "body")
+
+    assert gh.methods() == ["POST"]
+
+
 def test_the_marker_ignores_the_case_of_the_repository_name() -> None:
     assert marker(PullRequestTarget("ventrago/DAP-Server", 7701)) == "<!-- pr-reviewer: ventrago/dap-server#7701 -->"
 

@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from .config import Settings
-from .github_client import TRANSIENT_ERRORS, GitHubError, classify_failure
+from .github_client import REJECTED_ERRORS, TRANSIENT_ERRORS, GitHubError, classify_failure
 from .github_env import github_environment
 from .models import ReviewEvent
 from .process import CommandRunner, run_command
@@ -72,7 +72,9 @@ class CommentPublisher:
     def publish(self, target: PullRequestTarget, body: str) -> PublishedComment:
         existing = self.existing_comment(target)
         if existing is None:
-            created = self._api(["--method", "POST", f"{self._issue(target)}/comments"], target, {"body": body})
+            created = self._api(
+                ["--method", "POST", f"{self._issue(target)}/comments"], target, {"body": body}, REJECTED_ERRORS
+            )
             return PublishedComment(_html_url(created), updated=False)
         updated = self._api(
             ["--method", "PATCH", f"{self._repository(target)}/issues/comments/{existing}"], target, {"body": body}
@@ -94,7 +96,7 @@ class CommentPublisher:
             "body": body,
             "comments": [comment.payload() for comment in comments],
         }
-        response = self._api(["--method", "POST", f"{self._pull(target)}/reviews"], target, payload)
+        response = self._api(["--method", "POST", f"{self._pull(target)}/reviews"], target, payload, REJECTED_ERRORS)
         return PublishedReview(_html_url(response), len(comments), event)
 
     def published_inline_markers(self, target: PullRequestTarget) -> set[str]:
@@ -123,7 +125,13 @@ class CommentPublisher:
         ]
         return int(own[-1]) if own else None
 
-    def _api(self, arguments: list[str], target: PullRequestTarget, body: Mapping[str, object] | None = None) -> str:
+    def _api(
+        self,
+        arguments: list[str],
+        target: PullRequestTarget,
+        body: Mapping[str, object] | None = None,
+        retry_on: tuple[type[GitHubError], ...] = TRANSIENT_ERRORS,
+    ) -> str:
         payload = json.dumps(body) if body is not None else None
         stdin_option = ["--input", "-"] if payload is not None else []
 
@@ -138,7 +146,7 @@ class CommentPublisher:
                 raise classify_failure(result, target)
             return result.stdout
 
-        return with_retries(call, TRANSIENT_ERRORS, self.settings.retry_attempts, self.settings.retry_delay_seconds)
+        return with_retries(call, retry_on, self.settings.retry_attempts, self.settings.retry_delay_seconds)
 
     def _issue(self, target: PullRequestTarget) -> str:
         return f"{self._repository(target)}/issues/{target.number}"
