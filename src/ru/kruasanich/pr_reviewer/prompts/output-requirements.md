@@ -10,7 +10,7 @@ $schema
 - file must be a path from the changed files list, exactly as written there.
 - start_line and end_line are line numbers of the new file from the unified diff; point at the
   changed line or the nearest relevant line.
-- confidence is from 0.0 to 1.0; do not report findings below $min_confidence.
+- confidence is from 0.0 to 1.0: your own honest estimate that the finding is real.
 - id is F1, F2 and so on.
 - rule_id is a skill name, a baseline rule id such as KT-2, or null.
 - verdict: request_changes when there is a blocker or high finding, comment for other findings,

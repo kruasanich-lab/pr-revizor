@@ -120,11 +120,8 @@ def test_second_invalid_answer_fails_with_both_replies() -> None:
     ("values", "reason"),
     [
         ({"confidence": 0.5}, "confidence 0.50 is below MIN_CONFIDENCE 0.80"),
-        ({"file": "src/Other.kt"}, "the file is not changed by the pull request"),
         ({"start_line": 44, "end_line": 43}, "end_line is before start_line"),
         ({"file": "img.png"}, "the file is binary"),
-        ({"start_line": 1, "end_line": 5}, "the lines are not near any changed line"),
-        ({"start_line": 60, "end_line": 60}, "the lines are not near any changed line"),
     ],
 )
 def test_findings_are_discarded_with_a_reason(values: dict[str, object], reason: str) -> None:
@@ -132,6 +129,22 @@ def test_findings_are_discarded_with_a_reason(values: dict[str, object], reason:
 
     assert kept == []
     assert [item.reason for item in discarded] == [reason]
+
+
+@pytest.mark.parametrize(
+    "values",
+    [
+        {"file": "src/Other.kt"},
+        {"start_line": 1, "end_line": 5},
+        {"start_line": 60, "end_line": 60},
+    ],
+)
+def test_findings_away_from_the_changed_lines_are_kept(values: dict[str, object]) -> None:
+    """The review asks the model to follow a change outside the diff; that answer is not thrown away."""
+    kept, discarded = normalize_findings([finding(**values)], FILES, 0.8)
+
+    assert [item.id for item in kept] == ["F1"]
+    assert discarded == []
 
 
 @pytest.mark.parametrize(

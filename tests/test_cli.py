@@ -362,7 +362,7 @@ def test_review_saves_reports_and_prints_findings(
     assert report["verdict"] == "request_changes"
     assert report["model_verdict"] == "comment"
     assert [finding["id"] for finding in report["findings"]] == ["F1"]
-    assert report["discarded"][0]["reason"] == "confidence 0.30 is below MIN_CONFIDENCE 0.80"
+    assert report["discarded"][0]["reason"] == "confidence 0.30 is below MIN_CONFIDENCE 0.50"
     # REVIEW_LANGUAGE defaults to Russian, so the report headings are Russian too.
     assert "# Ревью ventrago/dap-pay#592" in (directory / "review.md").read_text(encoding="utf-8")
     raw = (directory / "raw-response.txt").read_text(encoding="utf-8")
@@ -683,6 +683,8 @@ def test_recheck_states_every_earlier_finding_and_saves_the_report(
     saved = json.loads((directory / "follow-up.json").read_text(encoding="utf-8"))
     assert [item["state"] for item in saved["checked"]] == ["fixed", "open"]
     assert "исправлено" in (directory / "follow-up.md").read_text(encoding="utf-8")
+    # The re-check judges the code at the new head, so it must be told how it may reach that code.
+    assert "# The repository" in (directory / "follow-up-context.txt").read_text(encoding="utf-8")
 
 
 def test_a_finding_the_recheck_says_nothing_about_stays_open(

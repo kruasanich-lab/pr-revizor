@@ -52,7 +52,8 @@ class Settings(BaseModel):
     review_language: str = Field(default="Russian", alias="REVIEW_LANGUAGE", min_length=1)
     review_event: ReviewEvent = Field(default=ReviewEvent.COMMENT, alias="REVIEW_EVENT")
     """How a review published on the lines is submitted; ``auto`` follows the verdict."""
-    min_confidence: float = Field(default=0.8, ge=0, le=1, alias="MIN_CONFIDENCE")
+    min_confidence: float = Field(default=0.5, ge=0, le=1, alias="MIN_CONFIDENCE")
+    """Drop findings the model itself rates below this; it is not told the number, so it is honest."""
     max_diff_chars: int = Field(default=120_000, gt=0, alias="MAX_DIFF_CHARS")
     max_context_chars: int = Field(default=180_000, gt=0, alias="MAX_CONTEXT_CHARS")
     run_local_checks: bool = Field(default=False, alias="RUN_LOCAL_CHECKS")

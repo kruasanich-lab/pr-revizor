@@ -71,6 +71,10 @@ def render_inline_comment(
 ) -> str:
     """One comment on a line: the finding without the parts the line itself already shows."""
     label = labels(language)
+    # The comment sits on the nearest line of the diff; say where the finding actually points when
+    # that is not this line, otherwise a moved comment reads as if it were about the code under it.
+    moved = anchor.line != finding.end_line or (anchor.start_line or finding.start_line) != finding.start_line
+    reported = f" · {label['reported_at']}: {location(finding)}" if moved else ""
     return "\n".join(
         [
             inline_marker(target, head_sha, anchor.path, anchor.line),
@@ -83,7 +87,7 @@ def render_inline_comment(
             f"**{label['recommendation']}.** {finding.recommendation.strip()}",
             "",
             f"_{label['confidence']}: {finding.confidence:.2f} · "
-            f"{label['rule']}: {finding.rule_id or '-'} · pr-reviewer_",
+            f"{label['rule']}: {finding.rule_id or '-'}{reported} · pr-reviewer_",
         ]
     )
 

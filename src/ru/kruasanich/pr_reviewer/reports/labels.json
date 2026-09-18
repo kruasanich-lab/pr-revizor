@@ -40,7 +40,8 @@
     "closed_in": "Closed in `{head}`:",
     "follow_up_heading": "Follow-up round by pr-reviewer",
     "closed": "Closed by the new commits",
-    "still_open": "Still open"
+    "still_open": "Still open",
+    "reported_at": "Reported at"
   },
   "Russian": {
     "review_of": "Ревью",
@@ -83,6 +84,7 @@
     "closed_in": "Закрыто в `{head}`:",
     "follow_up_heading": "Повторная проверка от pr-reviewer",
     "closed": "Закрыто новыми коммитами",
-    "still_open": "Остаётся открытым"
+    "still_open": "Остаётся открытым",
+    "reported_at": "Указано в находке"
   }
 }

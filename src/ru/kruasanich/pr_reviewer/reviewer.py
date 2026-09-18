@@ -13,12 +13,11 @@ from pydantic import TypeAdapter, ValidationError
 
 from .config import Settings
 from .context_builder import ReviewContext
-from .diff import FileDiff, Hunk
+from .diff import FileDiff
 from .errors import ReviewerError
 from .llm import Conversation, LlmClient, LlmReply
 from .models import (
     DiscardedFinding,
-    FileStatus,
     Finding,
     ReviewReport,
     ReviewResult,
@@ -37,8 +36,6 @@ VERIFICATION_MESSAGE = (
     "wrong. Return the same JSON object with the findings that remain, without Markdown code fences."
 )
 WITHDRAWN_REASON = "the model withdrew it when it re-checked its findings"
-NEARBY_LINES = 3
-"""Findings may point this many lines outside a changed hunk ("a nearby relevant line")."""
 
 _SEVERITY_ORDER = {severity: index for index, severity in enumerate(Severity)}
 _FENCED = re.compile(r"```(?:json)?[ \t]*\n(?P<body>.*)\n```", re.DOTALL)
@@ -177,7 +174,13 @@ def normalize_findings(
     files: Sequence[FileDiff],
     min_confidence: float,
 ) -> tuple[list[Finding], list[DiscardedFinding]]:
-    """Drop findings below the confidence threshold, outside the pull request or away from changed lines.
+    """Drop findings the model itself calls weak, and findings whose location cannot mean anything.
+
+    Where a finding sits is deliberately not a reason to drop it. The review asks the model to
+    follow a change into its callers and into the code that branches on a changed type, and that
+    work lands in files the pull request does not touch; dropping it here would throw away the
+    answer to the question the prompt asks. Such a finding cannot carry a comment on a line, so it
+    travels in the body of the review instead (see ``anchors.anchor_of``).
 
     Kept findings are ordered by severity and location and renumbered F1, F2, and so on.
     """
@@ -196,7 +199,7 @@ def normalize_findings(
 
 
 def verdict_for(findings: Sequence[Finding]) -> Verdict:
-    """The verdict follows from the kept findings, so dropped findings cannot block a merge."""
+    """The verdict follows from every kept finding, whether or not it could be put on a line."""
     if any(finding.severity in (Severity.BLOCKER, Severity.HIGH) for finding in findings):
         return Verdict.REQUEST_CHANGES
     return Verdict.COMMENT if findings else Verdict.APPROVE
@@ -205,22 +208,9 @@ def verdict_for(findings: Sequence[Finding]) -> Verdict:
 def _discard_reason(finding: Finding, by_path: dict[str, FileDiff], min_confidence: float) -> str | None:
     if finding.confidence < min_confidence:
         return f"confidence {finding.confidence:.2f} is below MIN_CONFIDENCE {min_confidence:.2f}"
-    file_diff = by_path.get(finding.file)
-    if file_diff is None:
-        return "the file is not changed by the pull request"
     if finding.end_line < finding.start_line:
         return "end_line is before start_line"
-    if file_diff.file.binary:
+    file_diff = by_path.get(finding.file)
+    if file_diff is not None and file_diff.file.binary:
         return "the file is binary"
-    if file_diff.file.status is FileStatus.DELETED:
-        # Lines of a deleted file refer to the old version and cannot be checked against the new one.
-        return None
-    touches_change = any(
-        finding.start_line <= _last_line(hunk) + NEARBY_LINES and finding.end_line >= hunk.new_start - NEARBY_LINES
-        for hunk in file_diff.hunks
-    )
-    return None if touches_change else "the lines are not near any changed line"
-
-
-def _last_line(hunk: Hunk) -> int:
-    return hunk.new_start + max(hunk.new_count, 1) - 1
+    return None

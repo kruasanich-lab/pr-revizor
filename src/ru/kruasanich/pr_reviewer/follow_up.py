@@ -70,13 +70,14 @@ def build_follow_up_context(
         [
             sections.system_prompt(),
             sections.metadata(loaded.info),
+            sections.exploration() if settings.explore_repository else sections.no_tools(),
             sections.follow_up_instructions(),
             sections.earlier_findings(previous.findings, previous.head_sha),
             sections.rules(skills),
             sections.changed_files(new_commits),
         ]
     )
-    tail = sections.follow_up_output_requirements(settings.review_language, settings.min_confidence)
+    tail = sections.follow_up_output_requirements(settings.review_language)
     budget = settings.max_context_chars - len(head) - len(tail)
     if budget <= 0:
         raise ReviewerError(

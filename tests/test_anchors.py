@@ -47,9 +47,15 @@ def test_a_range_across_hunks_falls_back_to_one_line() -> None:
     assert anchor_of(finding(start_line=11, end_line=42), FILES) == Anchor("src/Service.kt", 42)
 
 
-@pytest.mark.parametrize(("wanted", "expected"), [(1, 10), (20, 13), (39, 41), (100, 43)])
+@pytest.mark.parametrize(("wanted", "expected"), [(1, 10), (20, 13), (39, 41)])
 def test_lines_beside_the_diff_snap_to_the_nearest_shown_line(wanted: int, expected: int) -> None:
     assert anchor_of(finding(start_line=wanted, end_line=wanted), FILES) == Anchor("src/Service.kt", expected)
+
+
+@pytest.mark.parametrize("wanted", [100, 400])
+def test_a_line_too_far_from_the_diff_is_not_anchored(wanted: int) -> None:
+    """A comment moved that far would sit next to code the finding does not describe."""
+    assert anchor_of(finding(start_line=wanted, end_line=wanted), FILES) is None
 
 
 @pytest.mark.parametrize("path", ["src/Other.kt", "docs/logo.png"])

@@ -26,7 +26,7 @@ def test_defaults_are_used_without_env_file(tmp_path: Path) -> None:
     assert settings.cursor_model is None
     assert settings.github_host == "github.com"
     assert settings.review_language == "Russian"
-    assert settings.min_confidence == 0.8
+    assert settings.min_confidence == 0.5
     assert settings.run_local_checks is False
     assert settings.reports_dir == tmp_path / "reports"
 
@@ -43,12 +43,12 @@ def test_env_file_is_read_from_home(tmp_path: Path) -> None:
 
 
 def test_environment_overrides_env_file(tmp_path: Path) -> None:
-    write_env(tmp_path / ".env", "CURSOR_MODEL=from-file\nMIN_CONFIDENCE=0.5\n")
+    write_env(tmp_path / ".env", "CURSOR_MODEL=from-file\nMIN_CONFIDENCE=0.9\n")
 
     settings = load_settings(environ={HOME_VARIABLE: str(tmp_path), "CURSOR_MODEL": "from-env"})
 
     assert settings.cursor_model == "from-env"
-    assert settings.min_confidence == 0.5
+    assert settings.min_confidence == 0.9
 
 
 def test_empty_values_fall_back_to_defaults(tmp_path: Path) -> None:
@@ -57,7 +57,7 @@ def test_empty_values_fall_back_to_defaults(tmp_path: Path) -> None:
     settings = load_settings(environ={HOME_VARIABLE: str(tmp_path)})
 
     assert settings.cursor_api_key is None
-    assert settings.min_confidence == 0.8
+    assert settings.min_confidence == 0.5
 
 
 def test_explicit_env_file_takes_precedence(tmp_path: Path) -> None:

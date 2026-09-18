@@ -166,6 +166,7 @@ def test_prompt_sections_follow_the_specification_order(tmp_path: Path) -> None:
     headings = [
         "You are a senior Kotlin and Spring Boot code reviewer.",
         "# Pull request",
+        "# The repository",
         "# Review rules",
         "## Skill: kotlin-clean-code",
         "# Automated validation",
@@ -180,7 +181,18 @@ def test_prompt_sections_follow_the_specification_order(tmp_path: Path) -> None:
     assert "- src/main/kotlin/Old.kt (deleted, +0 -1)" in prompt
     assert "- docs/logo.png (modified, binary)" in prompt
     assert "Write summary, title, problem, scenario and recommendation in Russian" in prompt
-    assert "do not report findings below 0.80" in prompt
+    assert "MIN_CONFIDENCE" not in prompt
+    assert "0.50" not in prompt
+
+
+@pytest.mark.parametrize("explore", [True, False])
+def test_the_prompt_states_one_answer_about_tools(tmp_path: Path, explore: bool) -> None:
+    """Saying both "read the repository" and "you work without tools" leaves the model to guess."""
+    prompt = build_context(loaded(), collected(), [SKILL], settings(tmp_path, EXPLORE_REPOSITORY=explore)).prompt
+
+    has_tools = "search it with `grep`" in prompt
+    no_tools = "You work without tools" in prompt
+    assert (has_tools, no_tools) == (explore, not explore)
 
 
 def test_full_files_are_ordered_by_kind(tmp_path: Path) -> None:

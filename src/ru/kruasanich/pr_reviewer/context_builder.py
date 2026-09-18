@@ -88,13 +88,13 @@ def build_context(
         [
             sections.system_prompt(),
             sections.metadata(loaded.info),
-            *([sections.exploration()] if settings.explore_repository else []),
+            sections.exploration() if settings.explore_repository else sections.no_tools(),
             sections.rules(skills),
             sections.validation(checks),
             sections.changed_files(loaded.files),
         ]
     )
-    tail = sections.output_requirements(settings.review_language, settings.min_confidence)
+    tail = sections.output_requirements(settings.review_language)
     budget = settings.max_context_chars - len(head) - len(tail) - WARNING_RESERVE
     if budget <= 0:
         raise ContextError(

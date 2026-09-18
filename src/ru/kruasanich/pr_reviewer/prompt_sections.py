@@ -85,10 +85,8 @@ def unified_diff(diff: TruncatedDiff) -> str:
     return f"{diff_intro()}{warning}{diff.text}"
 
 
-def output_requirements(review_language: str, min_confidence: float) -> str:
-    return _requirements(
-        "prompts/output-requirements.md", "schemas/review.schema.json", review_language, min_confidence
-    )
+def output_requirements(review_language: str) -> str:
+    return _requirements("prompts/output-requirements.md", "schemas/review.schema.json", review_language)
 
 
 def exploration() -> str:
@@ -96,14 +94,17 @@ def exploration() -> str:
     return resource("prompts/exploration.md")
 
 
+def no_tools() -> str:
+    """The counterpart of ``exploration``: everything the model may use is in the message."""
+    return resource("prompts/no-tools.md")
+
+
 def follow_up_instructions() -> str:
     return resource("prompts/follow-up.md")
 
 
-def follow_up_output_requirements(review_language: str, min_confidence: float) -> str:
-    return _requirements(
-        "prompts/follow-up-output.md", "schemas/follow-up.schema.json", review_language, min_confidence
-    )
+def follow_up_output_requirements(review_language: str) -> str:
+    return _requirements("prompts/follow-up-output.md", "schemas/follow-up.schema.json", review_language)
 
 
 def earlier_findings(findings: Sequence[Finding], head_sha: str) -> str:
@@ -124,13 +125,9 @@ def new_commits_diff(diff: TruncatedDiff, previous_head_sha: str, head_sha: str)
     )
 
 
-def _requirements(prompt: str, schema_name: str, review_language: str, min_confidence: float) -> str:
+def _requirements(prompt: str, schema_name: str, review_language: str) -> str:
     schema = json.dumps(json.loads(resource(schema_name)), separators=(",", ":"))
-    return Template(resource(prompt)).substitute(
-        schema=schema,
-        language=review_language,
-        min_confidence=f"{min_confidence:.2f}",
-    )
+    return Template(resource(prompt)).substitute(schema=schema, language=review_language)
 
 
 def diff_warning(diff: TruncatedDiff) -> str:
