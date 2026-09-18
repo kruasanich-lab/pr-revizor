@@ -290,6 +290,18 @@ line of every finding.
   revision skips the comments that are already there, so repeating a review does not repeat the
   threads.
 
+### What people have already said
+
+The open review threads of the pull request go into the context: where they hang, who wrote what,
+each comment cut to 600 characters, marked untrusted like the description. The prompt asks the
+model not to repeat a live thread, to answer an explanation it disagrees with instead of going
+quiet, and not to turn an unanswered question into a defect. Threads that cannot be read do not
+fail the review; it runs without them and says so.
+
+The follow-up round answers a thread somebody has replied in, but does not resolve it. Resolving
+would close a conversation this tool is only one side of, where the reply may say the behaviour is
+intentional or ask something nobody has answered yet. Those threads are named in the terminal.
+
 ### The follow-up round
 
 When the author says "fixed", `pr-reviewer recheck <pr>` judges that claim against the code.

@@ -105,6 +105,10 @@ def print_follow_up(outcome: FollowUpOutcome) -> None:
 
 def print_follow_up_publication(publication: FollowUpPublication) -> None:
     rows = [("Threads", f"{len(publication.closed)} answered and resolved")]
+    if publication.discussed:
+        rows.append(
+            ("Left open", f"{len(publication.discussed)} answered but not resolved: somebody replied in the thread")
+        )
     if publication.already_resolved:
         rows.append(("Already", f"{len(publication.already_resolved)} threads were resolved before this run"))
     if publication.unmatched:

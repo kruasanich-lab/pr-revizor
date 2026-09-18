@@ -22,6 +22,7 @@ from .follow_up import (
     build_follow_up_report,
     request_follow_up,
 )
+from .github_client import GitHubError
 from .llm import LlmClient, LlmReply
 from .models import CheckedFinding, DiffSource, Finding, FindingState, FollowUpReport, ReviewEvent, ReviewReport
 from .process import run_command
@@ -124,6 +125,8 @@ class FollowUpPublication:
     unmatched: tuple[CheckedFinding, ...]
     """Fixed, but no thread of this tool holds them: the earlier review was not published on lines."""
     new_comments: tuple[Finding, ...]
+    discussed: tuple[CheckedFinding, ...] = ()
+    """Answered, but left open: somebody is talking in the thread and decides when it is over."""
 
 
 @dataclass(frozen=True)
@@ -283,32 +286,42 @@ class ReviewPipeline:
 
         Only threads this tool opened are touched, and a thread is answered before it is resolved,
         so a repeated run finds it resolved and leaves it alone.
+
+        A thread somebody has replied in is answered but not resolved. Resolving it would close a
+        conversation this tool is only one side of: the reply may say the behaviour is intentional,
+        or ask something nobody has answered yet. Whoever is talking there decides when it is over.
         """
         client = ThreadClient(self.settings)
         threads = client.threads(target)
         closed: list[CheckedFinding] = []
         already: list[CheckedFinding] = []
         unmatched: list[CheckedFinding] = []
+        discussed: list[CheckedFinding] = []
         for item in report.checked:
             if item.state is not FindingState.FIXED:
                 continue
             thread = _thread_of(item.finding, target, report.previous_head_sha, previous_files, threads)
             if thread is None:
                 unmatched.append(item)
-            elif thread.is_resolved:
+                continue
+            if thread.is_resolved:
                 already.append(item)
-            else:
-                reply = render_thread_reply(item, report.head_sha, self.settings.review_language)
-                client.reply(target, thread.id, reply)
-                client.resolve(target, thread.id)
-                closed.append(item)
+                continue
+            client.reply(target, thread.id, render_thread_reply(item, report.head_sha, self.settings.review_language))
+            if thread.answered_by_others:
+                discussed.append(item)
+                continue
+            client.resolve(target, thread.id)
+            closed.append(item)
         publisher = CommentPublisher(self.settings)
         prepared = self._inline_comments(publisher, target, report.head_sha, report.new_findings, new_commits)
         body = render_follow_up_review_body(report, target, prepared.unanchored, self.settings.review_language)
         review = publisher.publish_review(
             target, report.head_sha, body, prepared.comments, event.for_verdict(report.verdict)
         )
-        return FollowUpPublication(review, tuple(closed), tuple(already), tuple(unmatched), prepared.posted)
+        return FollowUpPublication(
+            review, tuple(closed), tuple(already), tuple(unmatched), prepared.posted, tuple(discussed)
+        )
 
     def _inline_comments(
         self,
@@ -375,7 +388,15 @@ class ReviewPipeline:
         checks: ChecksReport | None,
     ) -> ReviewContext:
         collected = collect_files(self.loader.git_cache, target, loaded)
-        return build_context(loaded, collected, skills, self.settings, checks)
+        return build_context(loaded, collected, skills, self.settings, checks, self._open_threads(target))
+
+    def _open_threads(self, target: PullRequestTarget) -> tuple[ReviewThread, ...]:
+        """What people have already said on the pull request; unreachable threads are not fatal."""
+        try:
+            return ThreadClient(self.settings).threads(target)
+        except GitHubError as error:
+            self.notify(f"Could not read the review threads of {target}, reviewing without them: {error}")
+            return ()
 
     def _save(self, target: PullRequestTarget, files: Mapping[str, str]) -> tuple[Path, ...]:
         directory = report_directory(self.settings.reports_dir, target)

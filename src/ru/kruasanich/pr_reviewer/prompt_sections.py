@@ -13,9 +13,12 @@ from .diff import FileDiff, TruncatedDiff
 from .gradle_output import CheckStatus
 from .models import ChangedFile, Finding, PullRequestInfo
 from .skills import Skill
+from .threads import ReviewThread
 
 NOT_RUN_VALIDATION = "# Automated validation\n\nLocal Gradle checks were not run for this review.\n"
 _LISTED_PATHS = 10
+_THREAD_COMMENT_CHARS = 600
+"""A thread comment is quoted up to here: enough to see the argument, not a second diff."""
 
 
 @cache
@@ -97,6 +100,25 @@ def exploration() -> str:
 def no_tools() -> str:
     """The counterpart of ``exploration``: everything the model may use is in the message."""
     return resource("prompts/no-tools.md")
+
+
+def open_threads(threads: Sequence[ReviewThread]) -> str:
+    """Review threads still open on the pull request, so the review does not repeat them."""
+    unresolved = [thread for thread in threads if not thread.is_resolved and thread.comments]
+    if not unresolved:
+        return ""
+    return resource("prompts/threads.md") + "\n" + "\n".join(_describe_thread(thread) for thread in unresolved)
+
+
+def _describe_thread(thread: ReviewThread) -> str:
+    where = f"{thread.path}:{thread.line}" if thread.path else "the pull request"
+    said = "\n".join(f"  {comment.author or 'someone'}: {_shortened(comment.body)}" for comment in thread.comments)
+    return f"## {where}\n{said}\n"
+
+
+def _shortened(body: str) -> str:
+    text = " ".join(body.split())
+    return text if len(text) <= _THREAD_COMMENT_CHARS else f"{text[:_THREAD_COMMENT_CHARS]}..."
 
 
 def second_opinion(findings: Sequence[Finding]) -> str:

@@ -19,6 +19,7 @@ from ru.kruasanich.pr_reviewer.pull_requests import LoadedPullRequest
 from ru.kruasanich.pr_reviewer.report import labels
 from ru.kruasanich.pr_reviewer.skills import Skill
 from ru.kruasanich.pr_reviewer.targets import PullRequestTarget
+from ru.kruasanich.pr_reviewer.threads import ReviewThread, ThreadComment
 
 TARGET = PullRequestTarget("ventrago/fns-service", 313)
 DIFF = (
@@ -193,6 +194,27 @@ def test_the_prompt_states_one_answer_about_tools(tmp_path: Path, explore: bool)
     has_tools = "search it with `grep`" in prompt
     no_tools = "You work without tools" in prompt
     assert (has_tools, no_tools) == (explore, not explore)
+
+
+def test_open_threads_reach_the_prompt_and_resolved_ones_do_not(tmp_path: Path) -> None:
+    """Repeating a live thread wastes the time of whoever has to read both."""
+    open_thread = ReviewThread(
+        "T1", False, False, "src/main/kotlin/Service.kt", 12, (ThreadComment("reviewer", "Тут гонка"),), False
+    )
+    done = ReviewThread(
+        "T2", True, False, "src/main/kotlin/Service.kt", 20, (ThreadComment("reviewer", "Закрыто"),), False
+    )
+
+    prompt = build_context(loaded(), collected(), [], settings(tmp_path), None, [open_thread, done]).prompt
+
+    assert "# What has already been said" in prompt
+    assert "src/main/kotlin/Service.kt:12" in prompt
+    assert "reviewer: Тут гонка" in prompt
+    assert "Закрыто" not in prompt
+
+
+def test_without_open_threads_the_section_is_absent(tmp_path: Path) -> None:
+    assert "What has already been said" not in build_context(loaded(), collected(), [], settings(tmp_path)).prompt
 
 
 def test_full_files_are_ordered_by_kind(tmp_path: Path) -> None:

@@ -21,7 +21,7 @@ from ru.kruasanich.pr_reviewer.llm import LlmReply
 from ru.kruasanich.pr_reviewer.models import DiffSource, PullRequestInfo, ReviewEvent
 from ru.kruasanich.pr_reviewer.pull_requests import LoadedPullRequest
 from ru.kruasanich.pr_reviewer.targets import PullRequestTarget
-from ru.kruasanich.pr_reviewer.threads import ReviewThread
+from ru.kruasanich.pr_reviewer.threads import ReviewThread, ThreadComment
 
 runner = CliRunner()
 
@@ -802,9 +802,14 @@ def stub_threads(monkeypatch: pytest.MonkeyPatch) -> type[StubThreadClient]:
     return StubThreadClient
 
 
-def own_thread(identifier: str, head_sha: str, line: int = 1, resolved: bool = False) -> ReviewThread:
+def own_thread(
+    identifier: str, head_sha: str, line: int = 1, resolved: bool = False, answered: bool = False
+) -> ReviewThread:
     marker = inline_marker(PullRequestTarget("ventrago/dap-pay", 592), head_sha, "src/A.kt", line)
-    return ReviewThread(identifier, resolved, False, "src/A.kt", line, f"{marker}\n**[high] Потеря данных**")
+    comments = (ThreadComment("Kruasanich", f"{marker}\n**[high] Потеря данных**"),)
+    if answered:
+        comments += (ThreadComment("subbbotin", "Так задумано, объясняю почему"),)
+    return ReviewThread(identifier, resolved, False, "src/A.kt", line, comments, answered)
 
 
 def test_publishing_a_follow_up_answers_and_resolves_the_thread_of_a_fixed_finding(
@@ -832,6 +837,30 @@ def test_publishing_a_follow_up_answers_and_resolves_the_thread_of_a_fixed_findi
     assert comments == []
     assert "Закрыто новыми коммитами (1)" in review_body
     assert "Threads       1 answered and resolved" in result.output
+
+
+def test_a_thread_somebody_replied_in_is_answered_but_left_open(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fake_llm: type[FakeLlmClient],
+    stub_publisher: type[StubPublisher],
+    stub_threads: type[StubThreadClient],
+) -> None:
+    """Resolving would close a conversation this tool is only one side of."""
+    directory = tmp_path / "reports" / "ventrago" / "dap-pay" / "pr-592"
+    save_review(directory, "a" * 40, FINDING)
+    (directory / "diff.patch").write_text(DIFF, encoding="utf-8")
+    stub_loader(monkeypatch, DIFF)
+    monkeypatch.setattr(StubGitCache, "delta", NEW_COMMITS_DIFF)
+    stub_threads.threads_of = [own_thread("T1", "a" * 40, answered=True)]
+    fake_llm.answers = [follow_up_answer({"id": "F1", "state": "fixed", "evidence": "закрыто"})]
+
+    result = runner.invoke(cli.app, ["recheck", "592", "--repo", "ventrago/dap-pay", "--publish", "--yes"])
+
+    assert result.exit_code == 0, result.output
+    assert [thread for thread, _ in stub_threads.replies] == ["T1"]
+    assert stub_threads.resolved == []
+    assert "1 answered but not resolved: somebody replied in the thread" in result.output
 
 
 def test_a_thread_resolved_before_the_run_is_left_alone(

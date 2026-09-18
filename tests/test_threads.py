@@ -10,6 +10,7 @@ from ru.kruasanich.pr_reviewer.targets import PullRequestTarget
 from ru.kruasanich.pr_reviewer.threads import ThreadClient
 
 TARGET = PullRequestTarget("ventrago/DAP-Server", 7709)
+VIEWER = "Kruasanich"
 
 
 class FakeGh:
@@ -29,7 +30,9 @@ class FakeGh:
         return CommandResult(
             command,
             0,
-            stdout=json.dumps({"data": {"repository": {"pullRequest": {"reviewThreads": page}}}}),
+            stdout=json.dumps(
+                {"data": {"viewer": {"login": VIEWER}, "repository": {"pullRequest": {"reviewThreads": page}}}}
+            ),
         )
 
     def query(self, index: int = 0) -> str:
@@ -45,14 +48,18 @@ def client(tmp_path: Path, gh: FakeGh) -> ThreadClient:
     return ThreadClient(Settings(home=tmp_path, GITHUB_TOKEN="ghp_token", RETRY_DELAY_SECONDS=0), gh)
 
 
-def thread(identifier: str, body: str, resolved: bool = False) -> dict[str, object]:
+def thread(
+    identifier: str, body: str, resolved: bool = False, replies: list[tuple[str, str]] | None = None
+) -> dict[str, object]:
+    comments = [{"body": body, "author": {"login": VIEWER}}]
+    comments += [{"body": text, "author": {"login": login}} for login, text in replies or []]
     return {
         "id": identifier,
         "isResolved": resolved,
         "isOutdated": False,
         "path": "src/A.kt",
         "line": 12,
-        "comments": {"nodes": [{"body": body}]},
+        "comments": {"nodes": comments},
     }
 
 
@@ -70,6 +77,27 @@ def test_threads_are_read_with_their_state_and_first_comment(tmp_path: Path) -> 
     assert not threads[0].carries("<!-- pr-reviewer: another -->")
     # GitHub ignores the case of repository names, and the tool lower-cases them everywhere.
     assert gh.variables() == {"owner": "ventrago", "name": "dap-server", "number": "7709"}
+
+
+@pytest.mark.parametrize(
+    ("replies", "answered"),
+    [
+        ([], False),
+        ([(VIEWER, "Закрыто в abc1234")], False),
+        ([("subbbotin", "Так задумано")], True),
+        ([(VIEWER, "Закрыто"), ("subbbotin", "Нет, подожди")], True),
+    ],
+    ids=["nobody replied", "only this tool replied", "somebody replied", "somebody replied after the tool"],
+)
+def test_a_thread_knows_whether_somebody_is_talking_in_it(
+    tmp_path: Path, replies: list[tuple[str, str]], answered: bool
+) -> None:
+    """A thread with a reply is a conversation, and this tool is only one side of it."""
+    gh = FakeGh([page(thread("T1", "finding", replies=replies))])
+
+    threads = client(tmp_path, gh).threads(TARGET)
+
+    assert threads[0].answered_by_others is answered
 
 
 def test_every_page_of_threads_is_read(tmp_path: Path) -> None:

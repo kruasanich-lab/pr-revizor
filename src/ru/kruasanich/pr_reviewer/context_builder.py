@@ -14,6 +14,7 @@ from .file_selection import CollectedFiles
 from .masking import mask_secrets
 from .pull_requests import LoadedPullRequest
 from .skills import Skill
+from .threads import ReviewThread
 
 WARNING_RESERVE = 2_000
 """Room for the omitted-files warning, which is known only after the files are placed."""
@@ -77,6 +78,7 @@ def build_context(
     skills: Sequence[Skill],
     settings: Settings,
     checks: ChecksReport | None = None,
+    threads: Sequence[ReviewThread] = (),
 ) -> ReviewContext:
     """Assemble the prompt in the order of the specification within ``MAX_CONTEXT_CHARS``.
 
@@ -91,6 +93,7 @@ def build_context(
             sections.exploration() if settings.explore_repository else sections.no_tools(),
             sections.rules(skills),
             sections.validation(checks),
+            sections.open_threads(threads),
             sections.changed_files(loaded.files),
         ]
     )

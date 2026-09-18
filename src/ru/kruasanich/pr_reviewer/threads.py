@@ -21,13 +21,19 @@ from .targets import PullRequestTarget
 
 _PAGE_SIZE = 100
 _MAX_PAGES = 20
+_COMMENTS_PER_THREAD = 20
+"""Enough to see whether a conversation happened; a thread longer than this is one either way."""
 
 _THREADS_QUERY = f"""
 query($owner: String!, $name: String!, $number: Int!, $cursor: String) {{
+  viewer {{ login }}
   repository(owner: $owner, name: $name) {{
     pullRequest(number: $number) {{
       reviewThreads(first: {_PAGE_SIZE}, after: $cursor) {{
-        nodes {{ id isResolved isOutdated path line comments(first: 1) {{ nodes {{ body }} }} }}
+        nodes {{
+          id isResolved isOutdated path line
+          comments(first: {_COMMENTS_PER_THREAD}) {{ nodes {{ body author {{ login }} }} }}
+        }}
         pageInfo {{ hasNextPage endCursor }}
       }}
     }}
@@ -51,6 +57,12 @@ mutation($thread: ID!) {
 
 
 @dataclass(frozen=True)
+class ThreadComment:
+    author: str
+    body: str
+
+
+@dataclass(frozen=True)
 class ReviewThread:
     id: str
     is_resolved: bool
@@ -58,8 +70,14 @@ class ReviewThread:
     """The lines the thread hangs on are no longer part of the diff."""
     path: str | None
     line: int | None
-    first_comment: str
-    """The body of the comment that opened the thread; it carries the marker of this tool."""
+    comments: tuple[ThreadComment, ...]
+    answered_by_others: bool
+    """Somebody other than this tool has written in the thread, so it is a conversation."""
+
+    @property
+    def first_comment(self) -> str:
+        """The body of the comment that opened the thread; it carries the marker of this tool."""
+        return self.comments[0].body if self.comments else ""
 
     def carries(self, marker: str) -> bool:
         return marker in self.first_comment
@@ -74,8 +92,8 @@ class ThreadClient:
         collected: list[ReviewThread] = []
         cursor: str | None = None
         for _ in range(_MAX_PAGES):
-            page = self._page(target, cursor)
-            collected += [_thread(node) for node in page["nodes"]]
+            page, viewer = self._page(target, cursor)
+            collected += [_thread(node, viewer) for node in page["nodes"]]
             if not page["pageInfo"]["hasNextPage"]:
                 break
             cursor = str(page["pageInfo"]["endCursor"])
@@ -89,13 +107,15 @@ class ThreadClient:
         """Resolving an already resolved thread changes nothing, so a repeat is harmless."""
         self._graphql(_RESOLVE_MUTATION, target, {"thread": thread_id})
 
-    def _page(self, target: PullRequestTarget, cursor: str | None) -> dict[str, Any]:
+    def _page(self, target: PullRequestTarget, cursor: str | None) -> tuple[dict[str, Any], str]:
+        """One page of threads, and the login this tool is authenticated as."""
         variables: dict[str, object] = {"owner": target.owner, "name": target.name, "number": target.number}
         if cursor is not None:
             variables["cursor"] = cursor
         response = self._graphql(_THREADS_QUERY, target, variables)
         try:
-            return dict(json.loads(response)["data"]["repository"]["pullRequest"]["reviewThreads"])
+            data = json.loads(response)["data"]
+            return dict(data["repository"]["pullRequest"]["reviewThreads"]), str(data["viewer"]["login"])
         except (json.JSONDecodeError, KeyError, TypeError):
             raise GitHubError(f"Unexpected response from the GitHub review threads API for {target}") from None
 
@@ -130,13 +150,21 @@ def _variables(variables: Mapping[str, object]) -> list[str]:
     return arguments
 
 
-def _thread(node: Mapping[str, Any]) -> ReviewThread:
-    comments: Sequence[Mapping[str, Any]] = node["comments"]["nodes"]
+def _thread(node: Mapping[str, Any], viewer: str) -> ReviewThread:
+    nodes: Sequence[Mapping[str, Any]] = node["comments"]["nodes"]
+    comments = tuple(ThreadComment(_author(item), str(item["body"])) for item in nodes)
     return ReviewThread(
         id=str(node["id"]),
         is_resolved=bool(node["isResolved"]),
         is_outdated=bool(node["isOutdated"]),
         path=node["path"],
         line=node["line"],
-        first_comment=str(comments[0]["body"]) if comments else "",
+        comments=comments,
+        answered_by_others=any(comment.author != viewer for comment in comments[1:]),
     )
+
+
+def _author(comment: Mapping[str, Any]) -> str:
+    """A deleted account has no author; it is nobody this tool could be."""
+    author = comment.get("author")
+    return str(author["login"]) if author else ""

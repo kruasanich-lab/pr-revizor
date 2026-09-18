@@ -356,3 +356,22 @@ Silence is checked the same way, which is the point: a review that found nothing
 about the code like any other, and the runs that cost the most and reported nothing are the ones
 that missed real defects (A19). This is not more expensive than the old re-check, which resent the
 whole accumulated conversation including the answer it was judging.
+
+## A22. What people have already said
+
+The review threads of a pull request were read only to publish into them. The model never saw
+them, so it re-raised what a person had already raised, and never saw the answer.
+
+- The review context carries the open threads: where they hang, who wrote what, each comment cut
+  to 600 characters. They are untrusted data like the description. The prompt asks the model not
+  to repeat a live thread, to answer an explanation it disagrees with rather than go quiet, and
+  not to turn an unanswered question into a defect. A pull request with no open threads adds
+  nothing to the prompt.
+- Threads that cannot be read do not fail the review; it runs without them and says so.
+- The follow-up round no longer resolves a thread somebody has replied in. It answers, and leaves
+  it open: resolving would close a conversation this tool is one side of, where the reply may say
+  the behaviour is intentional or ask something nobody has answered. The terminal names those
+  threads. Only the account this tool runs as counts as itself, so its own earlier replies do not
+  make a thread a conversation.
+- The GraphQL query reads up to 20 comments per thread with their authors, and `viewer { login }`
+  in the same request, so knowing who we are costs no extra call.
