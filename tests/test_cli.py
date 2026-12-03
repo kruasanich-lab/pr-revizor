@@ -353,7 +353,7 @@ def fake_llm(monkeypatch: pytest.MonkeyPatch) -> type[FakeLlmClient]:
     FakeLlmClient.answers = []
     FakeLlmClient.prompts = []
     FakeLlmClient.workspaces = []
-    monkeypatch.setattr(cli, "CursorClient", FakeLlmClient)
+    monkeypatch.setattr(cli, "client_from_settings", FakeLlmClient.from_settings)
     return FakeLlmClient
 
 
@@ -428,7 +428,7 @@ def test_review_retries_invalid_json_and_fails_after_second_attempt(
 
 
 def test_review_without_cursor_settings_fails_before_github(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(cli, "CursorClient", FakeLlmClient)
+    monkeypatch.setattr(cli, "client_from_settings", FakeLlmClient.from_settings)
     monkeypatch.setattr(cli, "PullRequestLoader", None)
 
     result = runner.invoke(cli.app, ["review", "592", "--repo", "ventrago/dap-pay"])

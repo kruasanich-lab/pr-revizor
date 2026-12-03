@@ -12,6 +12,7 @@ from __future__ import annotations
 import os
 import re
 from collections.abc import Mapping, MutableMapping
+from enum import StrEnum
 from pathlib import Path
 
 from dotenv import dotenv_values
@@ -23,11 +24,16 @@ from .models import ReviewEvent
 HOME_VARIABLE = "PR_REVIEWER_HOME"
 ENV_FILE_VARIABLE = "PR_REVIEWER_ENV_FILE"
 DEFAULT_HOME = Path("~/.pr-reviewer")
-SECRET_VARIABLES = ("CURSOR_API_KEY", "GITHUB_TOKEN")
+SECRET_VARIABLES = ("CURSOR_API_KEY", "OPENAI_API_KEY", "GITHUB_TOKEN")
 
 
 class ConfigError(ReviewerError):
     """The configuration cannot be loaded or is invalid."""
+
+
+class LlmProvider(StrEnum):
+    CURSOR = "cursor"
+    OPENAI = "openai"
 
 
 class Settings(BaseModel):
@@ -45,6 +51,14 @@ class Settings(BaseModel):
     cursor_model: str | None = Field(default=None, alias="CURSOR_MODEL")
     cursor_model_params: dict[str, str] = Field(default_factory=dict, alias="CURSOR_MODEL_PARAMS")
     """Model parameters such as reasoning effort, from ``name=value`` pairs separated by commas."""
+
+    llm_provider: LlmProvider = Field(default=LlmProvider.CURSOR, alias="LLM_PROVIDER")
+    openai_base_url: str | None = Field(default=None, alias="OPENAI_BASE_URL", pattern=r"^https?://\S+$")
+    openai_api_key: SecretStr | None = Field(default=None, alias="OPENAI_API_KEY")
+    openai_model: str | None = Field(default=None, alias="OPENAI_MODEL")
+    openai_fallback_models: tuple[str, ...] = Field(default=(), alias="OPENAI_FALLBACK_MODELS")
+    openai_model_params: dict[str, str] = Field(default_factory=dict, alias="OPENAI_MODEL_PARAMS")
+    openai_max_tool_rounds: int = Field(default=40, ge=1, alias="OPENAI_MAX_TOOL_ROUNDS")
 
     github_host: str = Field(default="github.com", alias="GITHUB_HOST", pattern=r"^[A-Za-z0-9.-]+$")
     github_token: SecretStr | None = Field(default=None, alias="GITHUB_TOKEN")
@@ -82,7 +96,7 @@ class Settings(BaseModel):
     skills: tuple[str, ...] = Field(default=(), alias="SKILLS")
     """Skill names to use; empty means every skill in ``skills_dir``."""
 
-    @field_validator("skills", "check_tasks", mode="before")
+    @field_validator("skills", "check_tasks", "openai_fallback_models", mode="before")
     @classmethod
     def _split_names(cls, value: object) -> object:
         names = value.split(",") if isinstance(value, str) else value
@@ -99,7 +113,7 @@ class Settings(BaseModel):
             raise ValueError(f"invalid Gradle task names: {', '.join(invalid)}")
         return tasks
 
-    @field_validator("cursor_model_params", mode="before")
+    @field_validator("cursor_model_params", "openai_model_params", mode="before")
     @classmethod
     def _parse_model_params(cls, value: object) -> object:
         pairs = value.split(",") if isinstance(value, str) else value

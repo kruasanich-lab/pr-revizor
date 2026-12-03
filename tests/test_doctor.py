@@ -7,6 +7,7 @@ from ru.kruasanich.pr_reviewer import doctor as doctor_module
 from ru.kruasanich.pr_reviewer.config import Settings
 from ru.kruasanich.pr_reviewer.cursor_api import ModelInfo
 from ru.kruasanich.pr_reviewer.doctor import CheckResult, Doctor, Status
+from ru.kruasanich.pr_reviewer.llm.json_http import HttpCallError
 from ru.kruasanich.pr_reviewer.process import CommandResult
 
 API_KEY = "crsr_secret_value"
@@ -331,3 +332,45 @@ def test_missing_jdks_fail_when_checks_are_enabled(repository: Path, monkeypatch
 
     assert result.status is Status.FAIL
     assert "pr-reviewer:checks" in result.detail
+
+
+def openai_doctor(root: Path, models: Any, **settings: Any) -> Doctor:
+    doctor = make_doctor(
+        root,
+        LLM_PROVIDER="openai",
+        OPENAI_BASE_URL="https://models.example/v1",
+        OPENAI_API_KEY="openai-secret",
+        OPENAI_MODEL="deepseek-ai/DeepSeek-V4-Pro",
+        OPENAI_FALLBACK_MODELS="moonshotai/kimi-k3",
+        **settings,
+    )
+    return Doctor(doctor.settings, doctor.run, list_openai=models, python_version=(3, 12))
+
+
+def test_openai_provider_checks_the_main_and_the_fallback_models(repository: Path) -> None:
+    doctor = openai_doctor(repository, lambda *_: ["deepseek-ai/DeepSeek-V4-Pro", "moonshotai/kimi-k3"])
+
+    checks = by_name(doctor.run_checks())
+
+    assert "cursor api key" not in checks
+    assert checks["openai api key"].status is Status.OK
+    assert checks["openai model"].detail == (
+        "deepseek-ai/DeepSeek-V4-Pro; fallback: moonshotai/kimi-k3; parameters: none"
+    )
+
+
+def test_openai_fallback_missing_from_the_list_fails(repository: Path) -> None:
+    doctor = openai_doctor(repository, lambda *_: ["deepseek-ai/DeepSeek-V4-Pro"])
+
+    check = by_name(doctor.run_checks())["openai model"]
+
+    assert (check.status, check.detail) == (Status.FAIL, "not in the model list: moonshotai/kimi-k3")
+
+
+def test_unreachable_openai_provider_fails_with_the_reason(repository: Path) -> None:
+    def refused(*_: Any) -> list[str]:
+        raise HttpCallError(401, "HTTP 401: bad key")
+
+    check = by_name(openai_doctor(repository, refused).run_checks())["openai api key"]
+
+    assert (check.status, check.detail) == (Status.FAIL, "https://models.example/v1: HTTP 401: bad key")

@@ -15,7 +15,8 @@ from .diff import FileDiff
 from .doctor import Doctor, Status
 from .errors import ReviewerError
 from .evaluation import load_cases
-from .llm.cursor_client import CursorClient
+from .llm import LlmClient
+from .llm.clients import client_from_settings
 from .models import FindingState, ReviewEvent, ReviewReport
 from .pipeline import FollowUpOutcome, ReviewPipeline
 from .pull_requests import PullRequestLoader
@@ -48,10 +49,13 @@ MaxContextCharsOption = Annotated[
     int | None,
     typer.Option("--max-context-chars", min=1, help="Context size sent to the model. Overrides MAX_CONTEXT_CHARS."),
 ]
-ModelOption = Annotated[str | None, typer.Option("--model", help="Cursor model id. Overrides CURSOR_MODEL.")]
+ModelOption = Annotated[str | None, typer.Option("--model", help="Model id. Overrides CURSOR_MODEL or OPENAI_MODEL.")]
 ModelParamOption = Annotated[
     list[str] | None,
-    typer.Option("--model-param", help="Model parameter name=value; repeatable. Overrides CURSOR_MODEL_PARAMS."),
+    typer.Option(
+        "--model-param",
+        help="Model parameter name=value; repeatable. Overrides CURSOR_MODEL_PARAMS or OPENAI_MODEL_PARAMS.",
+    ),
 ]
 RunChecksOption = Annotated[
     bool, typer.Option("--run-checks", help="Run local Gradle checks at the head commit. Overrides RUN_LOCAL_CHECKS.")
@@ -135,8 +139,7 @@ def doctor(
             ctx,
             SKILLS_DIR=skills_dir,
             SKILLS=skill,
-            CURSOR_MODEL=model,
-            CURSOR_MODEL_PARAMS=model_param,
+            **_model_overrides(model, model_param),
             RUN_LOCAL_CHECKS=True if run_checks else None,
         )
     results = Doctor(settings).run_checks()
@@ -194,12 +197,11 @@ def review(
         settings = _settings(
             ctx,
             **_context_overrides(skills_dir, skill, max_diff_chars, max_context_chars, run_checks, check_task),
-            CURSOR_MODEL=model,
-            CURSOR_MODEL_PARAMS=model_param,
+            **_model_overrides(model, model_param),
             REVIEW_EVENT=event,
             VERIFY_FINDINGS=False if no_verify else None,
         )
-        client = CursorClient.from_settings(settings)
+        client = client_from_settings(settings)
         pipeline = _pipeline(settings, yes)
         prepared = pipeline.prepare(pipeline.resolve(pull_request, repo), _paired_targets(pipeline, paired))
         console.print_preparation(prepared, settings)
@@ -244,11 +246,10 @@ def recheck(
             SKILLS=skill,
             MAX_DIFF_CHARS=max_diff_chars,
             MAX_CONTEXT_CHARS=max_context_chars,
-            CURSOR_MODEL=model,
-            CURSOR_MODEL_PARAMS=model_param,
+            **_model_overrides(model, model_param),
             REVIEW_EVENT=event,
         )
-        client = CursorClient.from_settings(settings)
+        client = client_from_settings(settings)
         pipeline = _pipeline(settings, yes)
         target = pipeline.resolve(pull_request, repo)
         outcome = pipeline.recheck(target, client)
@@ -268,7 +269,7 @@ def evaluate(
 ) -> None:
     """Score the saved reviews against pull requests whose defects are known. --review re-runs them first."""
     with _expected_failures():
-        settings = _settings(ctx, CASES_FILE=cases_file, CURSOR_MODEL=model, CURSOR_MODEL_PARAMS=model_param)
+        settings = _settings(ctx, CASES_FILE=cases_file, **_model_overrides(model, model_param))
         pipeline = _pipeline(settings, yes)
         client = _client_for_cases(settings, assume_yes=yes) if review else None
         if review and client is None:
@@ -276,10 +277,14 @@ def evaluate(
         console.print_evaluation(pipeline.evaluate(client))
 
 
-def _client_for_cases(settings: Settings, assume_yes: bool) -> CursorClient | None:
+def _model_overrides(model: str | None, params: list[str] | None) -> dict[str, object]:
+    return {"CURSOR_MODEL": model, "CURSOR_MODEL_PARAMS": params, "OPENAI_MODEL": model, "OPENAI_MODEL_PARAMS": params}
+
+
+def _client_for_cases(settings: Settings, assume_yes: bool) -> LlmClient | None:
     """Reviewing every case costs a full run each, so the number of them is said before any is started."""
     cases = load_cases(settings.cases_file)
-    client = CursorClient.from_settings(settings)
+    client = client_from_settings(settings)
     question = f"Review {len(cases)} pull requests again with {client.label}?"
     return client if console.confirmation(assume_yes)(question) else None
 

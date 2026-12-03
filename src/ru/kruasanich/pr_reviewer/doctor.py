@@ -10,10 +10,11 @@ from enum import StrEnum
 from pathlib import Path
 
 from .checks import DOCKER_SOCKET, JDK_DIRECTORY, installed_jdks
-from .config import Settings
+from .config import LlmProvider, Settings
 from .cursor_api import ModelInfo, format_params
 from .cursor_api import list_models as list_cursor_models
 from .github_env import github_environment
+from .llm.json_http import HttpCallError, HttpTimeoutError, JsonHttp, JsonTransport
 from .local_repository import find_local_repository
 from .process import CommandResult, CommandRunner, run_command
 from .skills import SkillError, load_skills
@@ -21,6 +22,15 @@ from .skills import SkillError, load_skills
 MIN_PYTHON = (3, 12)
 
 type ModelLister = Callable[[str, float], list[ModelInfo]]
+type OpenAiModelLister = Callable[[JsonTransport, float], list[str]]
+
+
+def list_openai_models(http: JsonTransport, timeout: float) -> list[str]:
+    body = http.get("models", timeout)
+    entries = body.get("data") if isinstance(body, dict) else None
+    if not isinstance(entries, list):
+        raise HttpCallError(None, "the model list has no 'data' array")
+    return sorted(str(entry["id"]) for entry in entries if isinstance(entry, dict) and "id" in entry)
 
 
 class Status(StrEnum):
@@ -41,6 +51,7 @@ class Doctor:
     settings: Settings
     run: CommandRunner = run_command
     list_models: ModelLister = list_cursor_models
+    list_openai: OpenAiModelLister = list_openai_models
     python_version: tuple[int, int] = (sys.version_info.major, sys.version_info.minor)
 
     def run_checks(self) -> list[CheckResult]:
@@ -51,7 +62,7 @@ class Doctor:
             self._tool("gh", ["gh", "--version"]),
             self._github_auth(),
             self._env_file(),
-            *self._cursor(),
+            *(self._openai() if self.settings.llm_provider is LlmProvider.OPENAI else self._cursor()),
             self._skills(),
             *([self._jdks(), self._docker_socket()] if self.settings.run_local_checks else []),
             repository,
@@ -112,6 +123,35 @@ class Doctor:
             return CheckResult(".env", Status.OK, str(self.settings.env_file))
         expected = self.settings.home / ".env"
         return CheckResult(".env", Status.WARN, f"not found at {expected}; only environment variables are used")
+
+    def _openai(self) -> list[CheckResult]:
+        settings = self.settings
+        if settings.openai_base_url is None or settings.openai_api_key is None:
+            return [CheckResult("openai api key", Status.FAIL, "OPENAI_BASE_URL and OPENAI_API_KEY must be set")]
+        http = JsonHttp(settings.openai_base_url, settings.openai_api_key.get_secret_value())
+        try:
+            models = self.list_openai(http, settings.command_timeout_seconds)
+        except HttpTimeoutError:
+            return [self._openai_failure("no answer within COMMAND_TIMEOUT_SECONDS")]
+        except HttpCallError as failure:
+            return [self._openai_failure(failure.detail)]
+        accepted = f"accepted by {settings.openai_base_url}, {len(models)} models available"
+        return [CheckResult("openai api key", Status.OK, accepted), self._openai_models(models)]
+
+    def _openai_failure(self, detail: str) -> CheckResult:
+        return CheckResult("openai api key", Status.FAIL, f"{self.settings.openai_base_url}: {detail}")
+
+    def _openai_models(self, models: list[str]) -> CheckResult:
+        primary = self.settings.openai_model
+        if primary is None:
+            return CheckResult("openai model", Status.FAIL, "OPENAI_MODEL is not set")
+        wanted = (primary, *self.settings.openai_fallback_models)
+        missing = [model for model in wanted if model not in models]
+        if missing:
+            return CheckResult("openai model", Status.FAIL, f"not in the model list: {', '.join(missing)}")
+        fallbacks = ", ".join(self.settings.openai_fallback_models) or "none"
+        params = format_params(self.settings.openai_model_params) or "none"
+        return CheckResult("openai model", Status.OK, f"{primary}; fallback: {fallbacks}; parameters: {params}")
 
     def _cursor(self) -> list[CheckResult]:
         if self.settings.cursor_api_key is None:

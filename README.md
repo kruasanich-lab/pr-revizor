@@ -1,7 +1,7 @@
 # pr-reviewer
 
 A local command line tool that reviews GitHub pull requests in Kotlin and Spring Boot
-repositories with an LLM (through the Cursor SDK) and saves the result as JSON and Markdown
+repositories with an LLM (through the Cursor SDK or any OpenAI-compatible API) and saves the result as JSON and Markdown
 reports. Nothing is published to GitHub unless explicitly requested.
 
 The [specification](docs/specification.md) is extended by [SPEC-ADDENDUM.md](SPEC-ADDENDUM.md);
@@ -111,9 +111,16 @@ and secret variables are removed from it after loading.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `CURSOR_API_KEY` | none | Cursor API key, required |
-| `CURSOR_MODEL` | none | Model id, required |
+| `LLM_PROVIDER` | `cursor` | `cursor` (Cursor SDK) or `openai` (an OpenAI-compatible chat completions API) |
+| `CURSOR_API_KEY` | none | Cursor API key, required with `cursor` |
+| `CURSOR_MODEL` | none | Model id, required with `cursor` |
 | `CURSOR_MODEL_PARAMS` | none | Model parameters, `name=value` separated by commas, such as `reasoning=extra-high` |
+| `OPENAI_BASE_URL` | none | API address with `openai`, such as `https://foundation-models.api.cloud.ru/v1` |
+| `OPENAI_API_KEY` | none | Bearer key of that API, required with `openai` |
+| `OPENAI_MODEL` | none | Main model id, required with `openai` |
+| `OPENAI_FALLBACK_MODELS` | none | Models tried in order when the main one is unavailable, separated by commas |
+| `OPENAI_MODEL_PARAMS` | none | Extra request fields, `name=value` separated by commas, such as `reasoning_effort=high`; a value that parses as JSON is sent as JSON |
+| `OPENAI_MAX_TOOL_ROUNDS` | `40` | Rounds of tool calls in one answer; after them the model is asked to answer without tools |
 | `GITHUB_HOST` | `github.com` | GitHub host |
 | `GITHUB_TOKEN` | none | GitHub token; without it the stored `gh` login is used |
 | `REVIEW_LANGUAGE` | `Russian` | Language of review texts, report headings and the GitHub comment (`English` or `Russian`) |
@@ -161,8 +168,8 @@ Command line options win over environment variables, which win over `.env`.
 | `--max-diff-chars N` | `MAX_DIFF_CHARS` |
 | `--max-context-chars N` | `MAX_CONTEXT_CHARS` |
 | `--paired <number or URL>` (repeatable) | adds the diff of a pull request of the same task |
-| `--model ID` (`review` only) | `CURSOR_MODEL` |
-| `--model-param NAME=VALUE` (`review` only, repeatable) | `CURSOR_MODEL_PARAMS` |
+| `--model ID` (`review` only) | `CURSOR_MODEL` or `OPENAI_MODEL`, by `LLM_PROVIDER` |
+| `--model-param NAME=VALUE` (`review` only, repeatable) | `CURSOR_MODEL_PARAMS` or `OPENAI_MODEL_PARAMS` |
 | `--run-checks` | `RUN_LOCAL_CHECKS` |
 | `--check-task TASK` (repeatable) | `CHECK_TASKS` |
 | `--publish-comment` (`review` only) | publishes the review as one GitHub comment |
@@ -360,6 +367,31 @@ the read-only tools `read`, `grep`, `glob` and `ls` over it.
   input tokens against 324 s and 130K).
 - `EXPLORE_REPOSITORY=false` restores the earlier behaviour: no tools at all, an empty workspace,
   one question and one answer.
+
+With `LLM_PROVIDER=openai` the tool does the same walk itself, because a chat completions API has
+no tools of its own. The model gets four functions over the worktree: `read_file` (with line
+numbers, at most 2000 lines a call), `list_directory`, `find_files` (a glob over tracked files,
+`git ls-files`) and `grep` (`git grep -E` over tracked text files).
+
+- A path that leads out of the worktree, through `..`, an absolute path or a symbolic link, and any
+  path inside `.git` is refused. `git` runs without a shell, with the pattern after `-e` and the
+  path after `--`, and under `COMMAND_TIMEOUT_SECONDS`. One answer is cut at 60000 characters.
+- After `OPENAI_MAX_TOOL_ROUNDS` rounds the model is asked to answer with what it has read, and the
+  tools are withheld (`tool_choice: none`). The review is only ever the text of an answer.
+- The model's reasoning is not sent back with the history, so a fallback model can take over in
+  the middle of a conversation.
+
+### Fallback models
+
+With `LLM_PROVIDER=openai` a request goes to `OPENAI_MODEL` first. A rate limit (429), a server
+error (5xx) and a lost connection are retried on the same model `RETRY_ATTEMPTS` times; after that,
+and at once for an unknown model (404) or 408, the next model of `OPENAI_FALLBACK_MODELS` takes over
+for the rest of the run. The report names the model that answered and why the main one was left.
+
+- A rejected key (401, 403) and any other refusal (400: the context is too long, a wrong parameter)
+  fail the review: the next model would be refused the same way.
+- A request that ran past `LLM_TIMEOUT_SECONDS` is not repeated on any model: the answer may already
+  be paid for, as with Cursor.
 
 ### How the review is checked
 
