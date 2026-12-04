@@ -39,8 +39,22 @@ from .base import LlmError, LlmReply
 READ_ONLY_TOOLS = ("read", "grep", "glob", "ls")
 """Built-in tools that only look at the workspace."""
 
-DENIED_TOOLS = ("edit", "delete", "piBash", "piEdit", "piWrite", "computerUse", "fetch", "mcp")
-"""Denied explicitly as well: a deny wins over the allowed list, whatever a name comes to mean."""
+DENIED_TOOLS = (
+    "edit",
+    "delete",
+    "shell",
+    "execute",
+    "writeShellStdin",
+    "computerUse",
+    "fetch",
+    "webFetch",
+    "webSearch",
+    "mcp",
+)
+"""Denied explicitly as well: a deny wins over the allowed list, whatever a name comes to mean.
+
+Cursor rejects a name it does not know: the earlier ``piBash``, ``piEdit`` and ``piWrite`` made every
+request fail. Add a name only after a real run accepted it."""
 
 
 @dataclass(frozen=True)
