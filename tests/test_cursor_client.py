@@ -7,7 +7,13 @@ from cursor_sdk import AuthenticationError, BadRequestError, RateLimitError
 
 from ru.kruasanich.pr_reviewer.config import ConfigError, Settings
 from ru.kruasanich.pr_reviewer.llm import LlmError
-from ru.kruasanich.pr_reviewer.llm.cursor_client import CursorClient, _CursorConversation, _translate
+from ru.kruasanich.pr_reviewer.llm.cursor_client import (
+    DENIED_TOOLS,
+    READ_ONLY_TOOLS,
+    CursorClient,
+    _CursorConversation,
+    _translate,
+)
 
 
 @dataclass
@@ -142,3 +148,33 @@ def test_sdk_errors_are_translated_without_the_key(error: Exception, message: st
 
     assert message in str(translated)
     assert "crsr_secret" not in str(translated)
+
+
+class FakeSdkAgent:
+    def __enter__(self) -> "FakeSdkAgent":
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        return None
+
+
+class FakeSdkClient:
+    def __init__(self) -> None:
+        self.options = None
+
+    def create_agent(self, options: object) -> FakeSdkAgent:
+        self.options = options
+        return FakeSdkAgent()
+
+
+@pytest.mark.parametrize(("explore", "allowed"), [(True, list(READ_ONLY_TOOLS)), (False, [])])
+def test_the_agent_may_only_read_and_every_write_and_network_tool_is_denied(explore: bool, allowed: list[str]) -> None:
+    sdk = FakeSdkClient()
+    client = CursorClient("key", "grok-4.6", {}, timeout_seconds=5, request_timeout_seconds=5)
+
+    next(client._agent(sdk, "/workspace", explore))  # type: ignore[arg-type]
+
+    assert sdk.options.tools == allowed
+    assert sdk.options.disallowed_tools == list(DENIED_TOOLS)
+    assert {"edit", "delete", "shell", "webFetch", "webSearch", "mcp"} <= set(DENIED_TOOLS)
+    assert not {name for name in DENIED_TOOLS if name.startswith("pi")}
