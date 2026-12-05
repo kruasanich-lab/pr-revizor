@@ -7,6 +7,7 @@ from ru.kruasanich.pr_reviewer.config import (
     ENV_FILE_VARIABLE,
     HOME_VARIABLE,
     ConfigError,
+    LlmProvider,
     load_settings,
     remove_secrets_from_environment,
 )
@@ -123,7 +124,12 @@ def test_secrets_are_hidden_in_representation(tmp_path: Path) -> None:
 
 
 def test_secrets_are_removed_from_environment() -> None:
-    environ = {"CURSOR_API_KEY": "cursor-secret", "GITHUB_TOKEN": "github-secret", "HOME": "/home/reviewer"}
+    environ = {
+        "CURSOR_API_KEY": "cursor-secret",
+        "OPENAI_API_KEY": "openai-secret",
+        "GITHUB_TOKEN": "github-secret",
+        "HOME": "/home/reviewer",
+    }
 
     remove_secrets_from_environment(environ)
 
@@ -209,3 +215,25 @@ def test_paths_are_resolved(tmp_path: Path) -> None:
 
     assert settings.repository_path == tmp_path.resolve()
     assert settings.reports_dir == reports
+
+
+def test_openai_provider_reads_its_models_and_parameters(tmp_path: Path) -> None:
+    settings = load_settings(
+        environ={
+            HOME_VARIABLE: str(tmp_path),
+            "LLM_PROVIDER": "openai",
+            "OPENAI_BASE_URL": "https://foundation-models.api.cloud.ru/v1",
+            "OPENAI_MODEL": "deepseek-ai/DeepSeek-V4-Pro",
+            "OPENAI_FALLBACK_MODELS": " moonshotai/kimi-k3, ,",
+            "OPENAI_MODEL_PARAMS": "reasoning_effort=high",
+        }
+    )
+
+    assert settings.llm_provider is LlmProvider.OPENAI
+    assert settings.openai_fallback_models == ("moonshotai/kimi-k3",)
+    assert settings.openai_model_params == {"reasoning_effort": "high"}
+
+
+def test_unknown_provider_is_an_error(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError, match="LLM_PROVIDER"):
+        load_settings(environ={HOME_VARIABLE: str(tmp_path), "LLM_PROVIDER": "ollama"})
