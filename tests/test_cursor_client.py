@@ -28,6 +28,8 @@ class FakeResult:
     result: str = '{"verdict": "approve"}'
     duration_ms: int = 4200
     usage: FakeUsage | None = field(default_factory=FakeUsage)
+    error_code: str | None = None
+    error_message: str | None = None
 
 
 class FakeRun:
@@ -73,8 +75,28 @@ def test_reply_contains_text_and_usage() -> None:
 def test_run_that_does_not_finish_is_an_error() -> None:
     agent = FakeAgent(FakeRun(FakeResult(status="error")))
 
-    with pytest.raises(LlmError, match="ended with status 'error'"):
+    with pytest.raises(LlmError) as raised:
         _CursorConversation(agent, timeout_seconds=5, api_key="key").send("prompt")
+
+    assert str(raised.value) == "The Cursor run ended with status 'error'"
+
+
+def test_a_failed_run_names_the_code_and_the_message_cursor_gave() -> None:
+    failed = FakeResult(status="error", error_code="invalid_argument", error_message="no parameter 'effort'")
+
+    with pytest.raises(LlmError) as raised:
+        _CursorConversation(FakeAgent(FakeRun(failed)), timeout_seconds=5, api_key="key").send("prompt")
+
+    assert str(raised.value) == "The Cursor run ended with status 'error': invalid_argument: no parameter 'effort'"
+
+
+def test_the_reason_of_a_failed_run_hides_the_key() -> None:
+    failed = FakeResult(status="error", error_message="rejected crsr_secret")
+
+    with pytest.raises(LlmError) as raised:
+        _CursorConversation(FakeAgent(FakeRun(failed)), timeout_seconds=5, api_key="crsr_secret").send("prompt")
+
+    assert str(raised.value) == "The Cursor run ended with status 'error': rejected ***"
 
 
 def test_slow_run_is_cancelled_after_the_timeout() -> None:

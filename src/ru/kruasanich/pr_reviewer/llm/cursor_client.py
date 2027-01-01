@@ -161,7 +161,7 @@ class _CursorConversation:
                 raise LlmError(
                     f"The model did not answer within {self.timeout_seconds:g} seconds (LLM_TIMEOUT_SECONDS)"
                 )
-            raise LlmError(f"The Cursor run ended with status '{result.status}'")
+            raise LlmError(f"The Cursor run ended with status '{result.status}'{_reason(result, self.api_key)}")
         usage = result.usage
         return LlmReply(
             text=result.result,
@@ -169,6 +169,12 @@ class _CursorConversation:
             output_tokens=usage.output_tokens if usage else None,
             duration_ms=result.duration_ms,
         )
+
+
+def _reason(result: object, api_key: str) -> str:
+    details = (getattr(result, "error_code", None), getattr(result, "error_message", None))
+    reason = ": ".join(str(detail) for detail in details if detail)
+    return f": {reason}".replace(api_key, "***") if reason else ""
 
 
 _UNKNOWN_MODEL = "Cannot use this model"
