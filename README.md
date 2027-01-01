@@ -181,7 +181,11 @@ Command line options win over environment variables, which win over `.env`.
 Reasoning effort, thinking, context size and fast mode are model parameters in Cursor, not parts
 of the model id: use `CURSOR_MODEL=gpt-5.3-codex` with `CURSOR_MODEL_PARAMS=reasoning=extra-high`,
 not `gpt-5.3-codex-xhigh`. `doctor` validates the parameters against the model's variants and
-lists them.
+lists them. Parameters belong to one model: `--model` alone keeps `CURSOR_MODEL_PARAMS` of the
+default model, and a model that has no such parameter fails the run. Pass the parameters of the
+other model with `--model-param`, for example
+`--model grok-4.7 --model-param reasoning_effort=xhigh --model-param context=500k`. A failed run
+is reported with the code and the message Cursor gave.
 
 Example: `pr-reviewer context 592 --skill pr-review --skill kotlin-clean-code --max-diff-chars 300000`.
 
